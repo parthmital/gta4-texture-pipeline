@@ -9,14 +9,14 @@ Last verified: 2026-12-07.
 
 ## Conventions
 
-| Kind | Convention | Example | Exceptions |
-| --- | --- | --- | --- |
-| Directories | kebab-case | `extracted-textures/` | `.agent-local/` (harness workspace) |
-| Root docs | UPPERCASE `.md` | `README.md`, `RESEARCH.md` | None |
-| Python scripts | snake_case, verb first | `extract_all_textures.py` | None |
-| Functions and variables | snake_case | `export_archived_container` | None |
-| Constants | UPPER_SNAKE_CASE | `ARCHIVE_SUFFIXES` | None |
-| Classes | PascalCase | `TextureRecord` | None |
+| Kind                    | Convention             | Example                     | Exceptions                          |
+| ----------------------- | ---------------------- | --------------------------- | ----------------------------------- |
+| Directories             | kebab-case             | `extracted-textures/`       | `.agent-local/` (harness workspace) |
+| Root docs               | UPPERCASE `.md`        | `README.md`, `RESEARCH.md`  | None                                |
+| Python scripts          | snake_case, verb first | `extract_all_textures.py`   | None                                |
+| Functions and variables | snake_case             | `export_archived_container` | None                                |
+| Constants               | UPPER_SNAKE_CASE       | `ARCHIVE_SUFFIXES`          | None                                |
+| Classes                 | PascalCase             | `TextureRecord`             | None                                |
 
 - Keep all tools, caches, downloads, logs, and temporary staging folders inside `.agent-local/` or `.cache/`, never in user profile folders or the game installation directory.
 - Keep `extracted-textures/` and `upscaled-textures/` ignored in `.gitignore`.

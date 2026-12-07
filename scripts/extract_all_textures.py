@@ -293,7 +293,9 @@ def export_archived_container(
                 capture_output=True,
                 text=True,
             )
-            raw_files = list(raw_stage.rglob("*.wtd")) if ext_res.returncode == 0 else []
+            raw_files = (
+                list(raw_stage.rglob("*.wtd")) if ext_res.returncode == 0 else []
+            )
             if raw_files:
                 sanitized = sanitize_rsc5_wtd(raw_files[0].read_bytes())
                 if sanitized is not None:
@@ -383,7 +385,9 @@ def export_loose_wtd(
     )
     if err and "unsafe name" in err:
         raw_path = game_dir / container_vpath
-        sanitized = sanitize_rsc5_wtd(raw_path.read_bytes()) if raw_path.is_file() else None
+        sanitized = (
+            sanitize_rsc5_wtd(raw_path.read_bytes()) if raw_path.is_file() else None
+        )
         if sanitized is not None:
             san_stage = tmp_root / f"loose_san_{worker_idx}"
             san_stage.mkdir(parents=True, exist_ok=True)
@@ -543,7 +547,8 @@ def main() -> int:
             if p.is_file() and p.suffix.lower() == ".wtd"
         )
         print(
-            f"Discovered {len(archives)} archives and {len(loose_wtds)} loose .wtd files."
+            f"Discovered {len(archives)} archives and "
+            f"{len(loose_wtds)} loose .wtd files."
         )
 
         archived_containers = []
@@ -626,7 +631,9 @@ def main() -> int:
     if merge_mode:
         replaced = set(args.containers)
         existing = [
-            r for r in load_existing_manifest(manifest_path) if r.container_vpath not in replaced
+            r
+            for r in load_existing_manifest(manifest_path)
+            if r.container_vpath not in replaced
         ]
         all_records = existing + new_records
         prev_summary_path = out_dir / "summary.json"
@@ -712,7 +719,9 @@ def main() -> int:
         log_lines.extend(f"  {vp}: {e}" for vp, e in errors[:200])
     log_path.write_text("\n".join(log_lines) + "\n", encoding="utf-8")
 
-    print(f"Extraction finished in {elapsed_total}s. Total textures: {len(all_records)}.")
+    print(
+        f"Extraction finished in {elapsed_total}s. Total textures: {len(all_records)}."
+    )
     return 0 if not errors else 2
 
 
