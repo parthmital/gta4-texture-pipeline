@@ -39,8 +39,6 @@ from __future__ import annotations
 
 import os
 
-os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-
 import argparse
 import collections
 import csv
@@ -259,6 +257,7 @@ def run_tiled(
                 [tensor_bchw[:, :, y0:y1, x0:x1] for y0, y1, x0, x1 in sub_boxes],
                 dim=0,
             ).to(memory_format=torch.channels_last)
+            oom = False
             try:
                 with (
                     torch.inference_mode(),
@@ -273,12 +272,14 @@ def run_tiled(
                     weight_acc[:, :, oy0:oy1, ox0:ox1] += mask
                 idx += len(sub_boxes)
             except torch.cuda.OutOfMemoryError:
-                del batch_in
-                torch.cuda.empty_cache()
-                if cur_bs > 1:
-                    cur_bs = 1
-                else:
+                if cur_bs == 1:
                     raise
+                oom = True
+            if oom:
+                del batch_in
+                gc.collect()
+                torch.cuda.empty_cache()
+                cur_bs = 1
 
     return torch.clamp(out_acc / torch.clamp(weight_acc, min=1e-6), 0.0, 1.0)
 
@@ -484,6 +485,16 @@ def main() -> int:
 
     faulthandler_handle = args.log_file.open("a", encoding="utf-8")
     faulthandler.enable(file=faulthandler_handle, all_threads=True)
+    if (
+        "PYTORCH_CUDA_ALLOC_CONF" not in os.environ
+        and os.environ.get("GTA4_ALLOC_PROBED") != "1"
+    ):
+        ver_parts = torch.__version__.split("+", 1)[0].split(".")
+        try:
+            if (int(ver_parts[0]), int(ver_parts[1])) >= (2, 2):
+                os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+        except (IndexError, ValueError):
+            pass
     torch.backends.cudnn.benchmark = True
     device = torch.device("cuda:0")
     batch_map: dict[str, int] = json.loads(args.batch_map)
@@ -732,135 +743,136 @@ def main() -> int:
         )
         last_log = now
 
-    with (
-        ThreadPoolExecutor(max_workers=args.io_threads) as decode_pool,
-        ThreadPoolExecutor(max_workers=args.io_threads) as save_pool,
-    ):
+    try:
+        with (
+            ThreadPoolExecutor(max_workers=args.io_threads) as decode_pool,
+            ThreadPoolExecutor(max_workers=args.io_threads) as save_pool,
+        ):
 
-        def decode_chunk(chunk_rows: list[dict[str, str]]) -> list[dict[str, Any]]:
-            return list(decode_pool.map(decode_row, chunk_rows))
+            def decode_chunk(chunk_rows: list[dict[str, str]]) -> list[dict[str, Any]]:
+                return list(decode_pool.map(decode_row, chunk_rows))
 
-        pending_saves: deque[tuple[Any, dict[str, Any]]] = deque()
-        next_decode_fut = (
-            decode_pool.submit(decode_chunk, work_chunks[0]) if work_chunks else None
-        )
+            pending_saves: deque[tuple[Any, dict[str, Any]]] = deque()
+            next_decode_fut = (
+                decode_pool.submit(decode_chunk, work_chunks[0]) if work_chunks else None
+            )
 
-        for c_idx in range(len(work_chunks)):
-            assert next_decode_fut is not None
-            decoded_items = next_decode_fut.result(timeout=300)
-            if c_idx + 1 < len(work_chunks):
-                next_decode_fut = decode_pool.submit(
-                    decode_chunk, work_chunks[c_idx + 1]
-                )
-            else:
-                next_decode_fut = None
-
-            by_model: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
-            for item in decoded_items:
-                if not item["ok"]:
-                    record_error(
-                        item["row"],
-                        item["w"],
-                        item["h"],
-                        "decode_error",
-                        False,
-                        False,
-                        "none",
-                        item["error"],
+            for c_idx in range(len(work_chunks)):
+                assert next_decode_fut is not None
+                decoded_items = next_decode_fut.result(timeout=300)
+                if c_idx + 1 < len(work_chunks):
+                    next_decode_fut = decode_pool.submit(
+                        decode_chunk, work_chunks[c_idx + 1]
                     )
-                    continue
-                by_model[item["model_key"]].append(item)
+                else:
+                    next_decode_fut = None
 
-            save_jobs = []
-            for mkey, mitems in by_model.items():
-                model_desc = models[mkey]
-                is_norm_model = mkey == "normal_4x"
-                tsize = args.normal_tile_size if is_norm_model else args.tile_size
-                try:
-                    tensors = stack_bchw([it["padded_rgb"] for it in mitems])
-                    outs = run_model_batch(
-                        model_desc,
-                        tensors,
-                        tile_threshold=tsize,
-                        tile_size=tsize,
-                        overlap=args.overlap,
-                    )
-
-                    alpha_items = [
-                        it for it in mitems if it["padded_alpha"] is not None
-                    ]
-                    alpha_outs: dict[int, np.ndarray] = {}
-                    if alpha_items:
-                        a_tensors = stack_bchw(
-                            [it["padded_alpha"] for it in alpha_items]
+                by_model: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+                for item in decoded_items:
+                    if not item["ok"]:
+                        record_error(
+                            item["row"],
+                            item["w"],
+                            item["h"],
+                            "decode_error",
+                            False,
+                            False,
+                            "none",
+                            item["error"],
                         )
-                        a_preds = run_model_batch(
-                            models["alpha_2x"],
-                            a_tensors,
-                            tile_threshold=args.tile_size,
-                            tile_size=args.tile_size,
+                        continue
+                    by_model[item["model_key"]].append(item)
+
+                save_jobs = []
+                for mkey, mitems in by_model.items():
+                    model_desc = models[mkey]
+                    is_norm_model = mkey == "normal_4x"
+                    tsize = args.normal_tile_size if is_norm_model else args.tile_size
+                    try:
+                        tensors = stack_bchw([it["padded_rgb"] for it in mitems])
+                        outs = run_model_batch(
+                            model_desc,
+                            tensors,
+                            tile_threshold=tsize,
+                            tile_size=tsize,
                             overlap=args.overlap,
                         )
-                        for it, a_pred in zip(alpha_items, a_preds):
-                            a_hwc = tensor_to_uint8_crop(
-                                a_pred,
-                                it["h"] * 2,
-                                it["w"] * 2,
-                                args.pad,
+
+                        alpha_items = [
+                            it for it in mitems if it["padded_alpha"] is not None
+                        ]
+                        alpha_outs: dict[int, np.ndarray] = {}
+                        if alpha_items:
+                            a_tensors = stack_bchw(
+                                [it["padded_alpha"] for it in alpha_items]
                             )
-                            alpha_outs[id(it)] = a_hwc[:, :, 0]
+                            a_preds = run_model_batch(
+                                models["alpha_2x"],
+                                a_tensors,
+                                tile_threshold=args.tile_size,
+                                tile_size=args.tile_size,
+                                overlap=args.overlap,
+                            )
+                            for it, a_pred in zip(alpha_items, a_preds):
+                                a_hwc = tensor_to_uint8_crop(
+                                    a_pred,
+                                    it["h"] * 2,
+                                    it["w"] * 2,
+                                    args.pad,
+                                )
+                                alpha_outs[id(it)] = a_hwc[:, :, 0]
 
-                    for it, pred in zip(mitems, outs):
-                        th, tw = it["h"] * 2, it["w"] * 2
-                        if it["normal"]:
-                            rgb_out = reconstruct_normal_2x(pred, th, tw, args.pad)
-                        else:
-                            rgb_out = tensor_to_uint8_crop(pred, th, tw, args.pad)
-                        a_out = alpha_outs.get(id(it))
-                        out_path = args.output_root / it["row"]["output_relpath"]
-                        save_jobs.append((it, out_path, rgb_out, a_out))
-                except Exception as exc:
-                    for it in mitems:
-                        record_error(
-                            it["row"],
-                            it["w"],
-                            it["h"],
-                            it["model_key"],
-                            it["normal"],
-                            it["padded_alpha"] is not None,
-                            it["pad_mode"],
-                            f"inference: {exc}",
-                        )
+                        for it, pred in zip(mitems, outs):
+                            th, tw = it["h"] * 2, it["w"] * 2
+                            if it["normal"]:
+                                rgb_out = reconstruct_normal_2x(pred, th, tw, args.pad)
+                            else:
+                                rgb_out = tensor_to_uint8_crop(pred, th, tw, args.pad)
+                            a_out = alpha_outs.get(id(it))
+                            out_path = args.output_root / it["row"]["output_relpath"]
+                            save_jobs.append((it, out_path, rgb_out, a_out))
+                    except Exception as exc:
+                        for it in mitems:
+                            record_error(
+                                it["row"],
+                                it["w"],
+                                it["h"],
+                                it["model_key"],
+                                it["normal"],
+                                it["padded_alpha"] is not None,
+                                it["pad_mode"],
+                                f"inference: {exc}",
+                            )
 
-            for it, out_path, rgb_out, a_out in save_jobs:
-                gray_flag = it["is_gray"] and a_out is None
-                fut = save_pool.submit(
-                    encode_and_save_png,
-                    (out_path, rgb_out, a_out, gray_flag, args.png_compression),
+                for it, out_path, rgb_out, a_out in save_jobs:
+                    gray_flag = it["is_gray"] and a_out is None
+                    fut = save_pool.submit(
+                        encode_and_save_png,
+                        (out_path, rgb_out, a_out, gray_flag, args.png_compression),
+                    )
+                    pending_saves.append((fut, it))
+
+                while pending_saves and (
+                    len(pending_saves) >= 128 or pending_saves[0][0].done()
+                ):
+                    fut, it = pending_saves.popleft()
+                    collect_one_save(fut, it)
+
+                faulthandler.dump_traceback_later(
+                    STALL_DUMP_SECONDS,
+                    repeat=True,
+                    file=faulthandler_handle,
                 )
-                pending_saves.append((fut, it))
+                maybe_log_progress()
 
-            while pending_saves and (
-                len(pending_saves) >= 128 or pending_saves[0][0].done()
-            ):
+            while pending_saves:
                 fut, it = pending_saves.popleft()
                 collect_one_save(fut, it)
 
-            faulthandler.dump_traceback_later(
-                STALL_DUMP_SECONDS,
-                repeat=True,
-                file=faulthandler_handle,
-            )
-            maybe_log_progress()
-
-        while pending_saves:
-            fut, it = pending_saves.popleft()
-            collect_one_save(fut, it)
-
-        maybe_log_progress(force=True)
-
-    faulthandler.cancel_dump_traceback_later()
-    faulthandler_handle.close()
+            maybe_log_progress(force=True)
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+        faulthandler_handle.close()
     args.results_csv.parent.mkdir(parents=True, exist_ok=True)
     fieldnames = [
         "output_relpath",
@@ -1001,13 +1013,12 @@ def build_cells(shard_index: int, num_shards: int) -> list[Any]:
     add_pair(
         """## 1. Setup, Logging Helpers, and Hardware Check
 
-Sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` before importing PyTorch,
+Probes whether the Kaggle PyTorch/CUDA runtime supports
+`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` before initializing CUDA,
 initializes `RUN_START` and `/kaggle/working/` output folders, defines `log`,
 `heartbeat`, `progress`, and `guard` helpers so the saved Kaggle log never goes
 silent, installs `spandrel==0.4.2` if missing, and asserts `GPU T4 x2`.""",
         r'''import os
-
-os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 
 import collections
 import csv
@@ -1147,6 +1158,33 @@ except ImportError:
 
     log(f"Installed spandrel {spandrel.__version__}")
 
+def configure_cuda_alloc() -> str | None:
+    """Enable expandable_segments only when the installed PyTorch/CUDA supports it."""
+    probe = "\n".join(
+        [
+            "import os, torch",
+            "os.environ['PYTORCH_CUDA_ALLOC_CONF'] = 'expandable_segments:True'",
+            "if torch.cuda.is_available():",
+            "    torch.cuda.get_device_properties(0)",
+        ]
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if proc.returncode == 0:
+        os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+        return "expandable_segments:True"
+    os.environ.pop("PYTORCH_CUDA_ALLOC_CONF", None)
+    return None
+
+
+with heartbeat("Probing CUDA allocator"):
+    CUDA_ALLOC_CONF = configure_cuda_alloc()
+
 import cv2
 import matplotlib.pyplot as plt
 import numpy as np
@@ -1167,6 +1205,10 @@ if Path("/proc/meminfo").exists():
         elif line.startswith("MemAvailable:"):
             mem_avail_gb = int(line.split()[1]) / 1e6
 
+log(
+    f"Runtime: Python {sys.version.split()[0]}, PyTorch {torch.__version__}, "
+    f"CUDA {torch.version.cuda}, alloc_conf={CUDA_ALLOC_CONF or 'default'}"
+)
 log(
     f"Hardware: {gpu_count} GPU(s), {cpu_count} CPU(s), "
     f"RAM={mem_avail_gb:.1f}/{mem_total_gb:.1f} GB free, "
@@ -1587,76 +1629,147 @@ BC1 block-boundary smoothness, normal unit length, and FP16 throughput on T4.
 Saves `metrics/{shard_tag}_benchmark.json` and `plots/{shard_tag}_benchmark.png`.""",
         r'''with guard("quality_benchmark"):
     bench_device = torch.device("cuda:0")
-    bench_loader = spandrel.ModelLoader(device=bench_device)
-    bench_models = {
-        k: bench_loader.load_from_file(p).train(False)
-        for k, p in MODEL_PATHS.items()
-        if k in ("alpha_2x", "ui_2x", "game_2x", "normal_4x")
-    }
-    for m in bench_models.values():
-        m.model.to(memory_format=torch.channels_last)
+    bench_loader = None
+    bench_models = {}
+    try:
+        bench_loader = spandrel.ModelLoader(device=bench_device)
+        bench_models = {
+            k: bench_loader.load_from_file(p).train(False)
+            for k, p in MODEL_PATHS.items()
+            if k in ("alpha_2x", "ui_2x", "game_2x", "normal_4x")
+        }
+        for m in bench_models.values():
+            m.model.to(memory_format=torch.channels_last)
 
-    candidates = [
-        r
-        for r in SHARD_ROWS
-        if 128 <= int(r["width"]) <= 512
-        and 128 <= int(r["height"]) <= 512
-        and not NORMAL_CAND_RE.search(r["texture_name"])
-    ]
-    if len(candidates) < 2:
         candidates = [
-            r for r in SHARD_ROWS if not NORMAL_CAND_RE.search(r["texture_name"])
+            r
+            for r in SHARD_ROWS
+            if 128 <= int(r["width"]) <= 512
+            and 128 <= int(r["height"]) <= 512
+            and not NORMAL_CAND_RE.search(r["texture_name"])
         ]
-    step = max(1, len(candidates) // 8)
-    probe_rows = candidates[::step][:8]
+        if len(candidates) < 2:
+            candidates = [
+                r for r in SHARD_ROWS if not NORMAL_CAND_RE.search(r["texture_name"])
+            ]
+        step = max(1, len(candidates) // 8)
+        probe_rows = candidates[::step][:8]
 
-    def calc_psnr(a: np.ndarray, b: np.ndarray) -> float:
-        mse = float(np.mean((a.astype(np.float32) - b.astype(np.float32)) ** 2))
-        return 99.0 if mse < 1e-8 else 20.0 * math.log10(255.0 / math.sqrt(mse))
+        def calc_psnr(a: np.ndarray, b: np.ndarray) -> float:
+            mse = float(np.mean((a.astype(np.float32) - b.astype(np.float32)) ** 2))
+            return 99.0 if mse < 1e-8 else 20.0 * math.log10(255.0 / math.sqrt(mse))
 
-    def laplacian_energy(img: np.ndarray) -> float:
-        gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY).astype(np.float32)
-        return float(np.var(cv2.Laplacian(gray, cv2.CV_32F)))
+        def laplacian_energy(img: np.ndarray) -> float:
+            gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY).astype(np.float32)
+            return float(np.var(cv2.Laplacian(gray, cv2.CV_32F)))
 
-    def block_artifact_score(img: np.ndarray) -> float:
-        """Ratio of 8px-spaced (2x-scaled 4px BC1) block-edge gradients to interior."""
-        gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY).astype(np.float32)
-        dx = np.abs(np.diff(gray, axis=1))
-        boundary = dx[:, 7::8].mean() if dx.shape[1] >= 8 else dx.mean()
-        interior = dx[:, 1::2].mean() + 1e-6
-        return float(boundary / interior)
+        def block_artifact_score(img: np.ndarray) -> float:
+            """Ratio of 8px-spaced (2x-scaled 4px BC1) block-edge gradients to interior."""
+            gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY).astype(np.float32)
+            dx = np.abs(np.diff(gray, axis=1))
+            boundary = dx[:, 7::8].mean() if dx.shape[1] >= 8 else dx.mean()
+            interior = dx[:, 1::2].mean() + 1e-6
+            return float(boundary / interior)
 
-    bench_summary = {}
-    label_map = {
-        "bicubic": "Bicubic 2x",
-        "alpha_2x": "2xNomosUni SPAN",
-        "ui_2x": "2xPublic RealPLKSR-LN",
-        "game_2x": "2xAoMR MoSR",
-    }
+        bench_summary = {}
+        label_map = {
+            "bicubic": "Bicubic 2x",
+            "alpha_2x": "2xNomosUni SPAN",
+            "ui_2x": "2xPublic RealPLKSR-LN",
+            "game_2x": "2xAoMR MoSR",
+        }
 
-    sample_vis = []
-    for method in ["bicubic", "alpha_2x", "ui_2x", "game_2x"]:
-        psnrs, sharp_ratios, block_scores = [], [], []
-        t0 = time.time()
-        total_mpix_bench = 0.0
-        for idx, row in enumerate(probe_rows):
-            img_path = INPUT_ROOT / row["output_relpath"]
-            bgr = cv2.imread(str(img_path), cv2.IMREAD_COLOR)
-            if bgr is None:
-                raise RuntimeError(f"Failed to read benchmark image {img_path}")
-            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-            h, w = rgb.shape[:2]
-            total_mpix_bench += (h * w) / 1e6
-            if method == "bicubic":
-                sr = cv2.resize(rgb, (w * 2, h * 2), interpolation=cv2.INTER_CUBIC)
-            else:
+        sample_vis = []
+        for method in ["bicubic", "alpha_2x", "ui_2x", "game_2x"]:
+            psnrs, sharp_ratios, block_scores = [], [], []
+            t0 = time.time()
+            total_mpix_bench = 0.0
+            for idx, row in enumerate(probe_rows):
+                img_path = INPUT_ROOT / row["output_relpath"]
+                bgr = cv2.imread(str(img_path), cv2.IMREAD_COLOR)
+                if bgr is None:
+                    raise RuntimeError(f"Failed to read benchmark image {img_path}")
+                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                h, w = rgb.shape[:2]
+                total_mpix_bench += (h * w) / 1e6
+                if method == "bicubic":
+                    sr = cv2.resize(rgb, (w * 2, h * 2), interpolation=cv2.INTER_CUBIC)
+                else:
+                    padded = cv2.copyMakeBorder(
+                        rgb,
+                        16,
+                        16,
+                        16,
+                        16,
+                        cv2.BORDER_REFLECT_101,
+                    )
+                    t_in = (
+                        torch.from_numpy(padded)
+                        .permute(2, 0, 1)
+                        .unsqueeze(0)
+                        .to(bench_device, dtype=torch.float32)
+                        / 255.0
+                    )
+                    with (
+                        torch.inference_mode(),
+                        torch.amp.autocast("cuda", dtype=torch.float16),
+                    ):
+                        pred = bench_models[method](
+                            t_in.to(memory_format=torch.channels_last)
+                        ).float()
+                    torch.cuda.synchronize(bench_device)
+                    cropped = pred[:, :, 32 : 32 + h * 2, 32 : 32 + w * 2].clamp(
+                        0.0, 1.0
+                    )[0]
+                    hwc = cropped.permute(1, 2, 0) * 255.0
+                    sr = (
+                        torch.clamp(torch.round(hwc), 0, 255)
+                        .to(torch.uint8)
+                        .cpu()
+                        .numpy()
+                    )
+
+                down = cv2.resize(sr, (w, h), interpolation=cv2.INTER_AREA)
+                psnrs.append(calc_psnr(rgb, down))
+                sharp_ratios.append(
+                    laplacian_energy(sr) / max(1.0, laplacian_energy(rgb))
+                )
+                block_scores.append(block_artifact_score(sr))
+                if idx < 2:
+                    sample_vis.append((idx, label_map[method], rgb, sr))
+
+            dt = max(1e-4, time.time() - t0)
+            bench_summary[label_map[method]] = {
+                "roundtrip_psnr_db": round(float(np.mean(psnrs)), 3),
+                "laplacian_sharp_ratio": round(float(np.mean(sharp_ratios)), 3),
+                "block_ratio": round(float(np.mean(block_scores)), 3),
+                "single_t4_mpix_s": round(total_mpix_bench / dt, 3),
+            }
+            log(f"Benchmark {label_map[method]}: {bench_summary[label_map[method]]}")
+
+        norm_cands = [
+            r
+            for r in SHARD_ROWS
+            if 128 <= int(r["width"]) <= 256
+            and 128 <= int(r["height"]) <= 256
+            and NORMAL_CAND_RE.search(r["texture_name"])
+        ]
+        if norm_cands:
+            norm_probe = norm_cands[:: max(1, len(norm_cands) // 4)][:4]
+            norm_psnrs, norm_lens = [], []
+            t_norm = time.time()
+            norm_mpix = 0.0
+            for row in norm_probe:
+                bgr = cv2.imread(str(INPUT_ROOT / row["output_relpath"]), cv2.IMREAD_COLOR)
+                if bgr is None:
+                    continue
+                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                h, w = rgb.shape[:2]
+                norm_mpix += (h * w) / 1e6
+                rg0 = rgb.copy()
+                rg0[:, :, 2] = 0
                 padded = cv2.copyMakeBorder(
-                    rgb,
-                    16,
-                    16,
-                    16,
-                    16,
-                    cv2.BORDER_REFLECT_101,
+                    rg0, 16, 16, 16, 16, cv2.BORDER_REFLECT_101
                 )
                 t_in = (
                     torch.from_numpy(padded)
@@ -1669,134 +1782,88 @@ Saves `metrics/{shard_tag}_benchmark.json` and `plots/{shard_tag}_benchmark.png`
                     torch.inference_mode(),
                     torch.amp.autocast("cuda", dtype=torch.float16),
                 ):
-                    pred = bench_models[method](
+                    sr4x = bench_models["normal_4x"](
                         t_in.to(memory_format=torch.channels_last)
                     ).float()
                 torch.cuda.synchronize(bench_device)
-                cropped = pred[:, :, 32 : 32 + h * 2, 32 : 32 + w * 2].clamp(0.0, 1.0)[
-                    0
-                ]
-                hwc = cropped.permute(1, 2, 0) * 255.0
-                sr = (
-                    torch.clamp(torch.round(hwc), 0, 255)
+                sr2x = torch.nn.functional.interpolate(
+                    sr4x,
+                    scale_factor=0.5,
+                    mode="bicubic",
+                    align_corners=False,
+                    antialias=True,
+                )
+                crop = sr2x[:, :, 32 : 32 + h * 2, 32 : 32 + w * 2].clamp(0.0, 1.0)[0]
+                nx = (crop[0] * 2.0 - 1.0).clamp(-1.0, 1.0)
+                ny = (crop[1] * 2.0 - 1.0).clamp(-1.0, 1.0)
+                nz = torch.sqrt(torch.clamp(1.0 - nx * nx - ny * ny, min=0.0))
+                nlen = torch.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
+                norm_lens.append(float(torch.median(nlen).cpu()))
+                nrgb = torch.stack(
+                    [
+                        (nx / nlen + 1.0) * 0.5,
+                        (ny / nlen + 1.0) * 0.5,
+                        (nz / nlen + 1.0) * 0.5,
+                    ],
+                    dim=-1,
+                )
+                sr_u8 = (
+                    torch.clamp(torch.round(nrgb * 255.0), 0, 255)
                     .to(torch.uint8)
                     .cpu()
                     .numpy()
                 )
+                down = cv2.resize(sr_u8, (w, h), interpolation=cv2.INTER_AREA)
+                norm_psnrs.append(calc_psnr(rgb, down))
+            if norm_psnrs:
+                dt_n = max(1e-4, time.time() - t_norm)
+                bench_summary["4x-Normal-RG0-BC1"] = {
+                    "roundtrip_psnr_db": round(float(np.mean(norm_psnrs)), 3),
+                    "median_unit_length": round(float(np.median(norm_lens)), 4),
+                    "single_t4_mpix_s": round(norm_mpix / dt_n, 3),
+                }
+                log(
+                    f"Benchmark 4x-Normal-RG0-BC1: {bench_summary['4x-Normal-RG0-BC1']}"
+                )
 
-            down = cv2.resize(sr, (w, h), interpolation=cv2.INTER_AREA)
-            psnrs.append(calc_psnr(rgb, down))
-            sharp_ratios.append(laplacian_energy(sr) / max(1.0, laplacian_energy(rgb)))
-            block_scores.append(block_artifact_score(sr))
-            if idx < 2:
-                sample_vis.append((idx, label_map[method], rgb, sr))
+        bench_json = METRICS / f"{SHARD_TAG}_benchmark.json"
+        bench_json.write_text(json.dumps(bench_summary, indent=2), encoding="utf-8")
 
-        dt = max(1e-4, time.time() - t0)
-        bench_summary[label_map[method]] = {
-            "roundtrip_psnr_db": round(float(np.mean(psnrs)), 3),
-            "laplacian_sharp_ratio": round(float(np.mean(sharp_ratios)), 3),
-            "block_ratio": round(float(np.mean(block_scores)), 3),
-            "single_t4_mpix_s": round(total_mpix_bench / dt, 3),
-        }
-        log(f"Benchmark {label_map[method]}: {bench_summary[label_map[method]]}")
-
-    norm_cands = [
-        r
-        for r in SHARD_ROWS
-        if 128 <= int(r["width"]) <= 256
-        and 128 <= int(r["height"]) <= 256
-        and NORMAL_CAND_RE.search(r["texture_name"])
-    ]
-    if norm_cands:
-        norm_probe = norm_cands[:: max(1, len(norm_cands) // 4)][:4]
-        norm_psnrs, norm_lens = [], []
-        t_norm = time.time()
-        norm_mpix = 0.0
-        for row in norm_probe:
-            bgr = cv2.imread(str(INPUT_ROOT / row["output_relpath"]), cv2.IMREAD_COLOR)
-            if bgr is None:
-                continue
-            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-            h, w = rgb.shape[:2]
-            norm_mpix += (h * w) / 1e6
-            rg0 = rgb.copy()
-            rg0[:, :, 2] = 0
-            padded = cv2.copyMakeBorder(rg0, 16, 16, 16, 16, cv2.BORDER_REFLECT_101)
-            t_in = (
-                torch.from_numpy(padded)
-                .permute(2, 0, 1)
-                .unsqueeze(0)
-                .to(bench_device, dtype=torch.float32)
-                / 255.0
-            )
-            with (
-                torch.inference_mode(),
-                torch.amp.autocast("cuda", dtype=torch.float16),
-            ):
-                sr4x = bench_models["normal_4x"](
-                    t_in.to(memory_format=torch.channels_last)
-                ).float()
-            torch.cuda.synchronize(bench_device)
-            sr2x = torch.nn.functional.interpolate(
-                sr4x, scale_factor=0.5, mode="bicubic", align_corners=False, antialias=True
-            )
-            crop = sr2x[:, :, 32 : 32 + h * 2, 32 : 32 + w * 2].clamp(0.0, 1.0)[0]
-            nx = (crop[0] * 2.0 - 1.0).clamp(-1.0, 1.0)
-            ny = (crop[1] * 2.0 - 1.0).clamp(-1.0, 1.0)
-            nz = torch.sqrt(torch.clamp(1.0 - nx * nx - ny * ny, min=0.0))
-            nlen = torch.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
-            norm_lens.append(float(torch.median(nlen).cpu()))
-            nrgb = torch.stack(
-                [(nx / nlen + 1.0) * 0.5, (ny / nlen + 1.0) * 0.5, (nz / nlen + 1.0) * 0.5],
-                dim=-1,
-            )
-            sr_u8 = torch.clamp(torch.round(nrgb * 255.0), 0, 255).to(torch.uint8).cpu().numpy()
-            down = cv2.resize(sr_u8, (w, h), interpolation=cv2.INTER_AREA)
-            norm_psnrs.append(calc_psnr(rgb, down))
-        if norm_psnrs:
-            dt_n = max(1e-4, time.time() - t_norm)
-            bench_summary["4x-Normal-RG0-BC1"] = {
-                "roundtrip_psnr_db": round(float(np.mean(norm_psnrs)), 3),
-                "median_unit_length": round(float(np.median(norm_lens)), 4),
-                "single_t4_mpix_s": round(norm_mpix / dt_n, 3),
-            }
-            log(f"Benchmark 4x-Normal-RG0-BC1: {bench_summary['4x-Normal-RG0-BC1']}")
-
-    bench_json = METRICS / f"{SHARD_TAG}_benchmark.json"
-    bench_json.write_text(json.dumps(bench_summary, indent=2), encoding="utf-8")
-
-    vis_rows = min(2, len(probe_rows))
-    if vis_rows > 0:
-        fig, axes = plt.subplots(vis_rows, 4, figsize=(16, 4 * vis_rows))
-        if vis_rows == 1:
-            axes = np.array([axes])
-        fig.suptitle(f"2x Model Quality Benchmark on {SHARD_TAG} Samples", fontsize=14)
-        col_names = [
-            "Bicubic 2x",
-            "2xNomosUni SPAN",
-            "2xPublic RealPLKSR-LN",
-            "2xAoMR MoSR",
-        ]
-        vis_lookup = {(idx, name): sr for idx, name, _, sr in sample_vis}
-        for r_idx in range(vis_rows):
-            for c_idx, cname in enumerate(col_names):
-                img_sr = vis_lookup[(r_idx, cname)]
-                ch, cw = img_sr.shape[:2]
-                cy, cx = ch // 2, cw // 2
-                crop = img_sr[max(0, cy - 64) : cy + 64, max(0, cx - 64) : cx + 64]
-                axes[r_idx, c_idx].imshow(crop)
-                axes[r_idx, c_idx].set_title(f"Sample {r_idx + 1}: {cname}")
-                axes[r_idx, c_idx].axis("off")
-        plt.tight_layout()
-        bench_plot = PLOTS / f"{SHARD_TAG}_benchmark.png"
-        fig.savefig(bench_plot, dpi=150)
-        plt.show()
-        plt.close(fig)
-
-    del bench_models, bench_loader
-    gc.collect()
-    torch.cuda.empty_cache()
-    log("Cleared benchmark models from GPU 0 VRAM")
+        vis_rows = min(2, len(probe_rows))
+        if vis_rows > 0:
+            fig, axes = plt.subplots(vis_rows, 4, figsize=(16, 4 * vis_rows))
+            if vis_rows == 1:
+                axes = np.array([axes])
+            fig.suptitle(f"2x Model Quality Benchmark on {SHARD_TAG} Samples", fontsize=14)
+            col_names = [
+                "Bicubic 2x",
+                "2xNomosUni SPAN",
+                "2xPublic RealPLKSR-LN",
+                "2xAoMR MoSR",
+            ]
+            vis_lookup = {(idx, name): sr for idx, name, _, sr in sample_vis}
+            for r_idx in range(vis_rows):
+                for c_idx, cname in enumerate(col_names):
+                    img_sr = vis_lookup[(r_idx, cname)]
+                    ch, cw = img_sr.shape[:2]
+                    cy, cx = ch // 2, cw // 2
+                    crop = img_sr[
+                        max(0, cy - 64) : cy + 64, max(0, cx - 64) : cx + 64
+                    ]
+                    axes[r_idx, c_idx].imshow(crop)
+                    axes[r_idx, c_idx].set_title(f"Sample {r_idx + 1}: {cname}")
+                    axes[r_idx, c_idx].axis("off")
+            plt.tight_layout()
+            bench_plot = PLOTS / f"{SHARD_TAG}_benchmark.png"
+            fig.savefig(bench_plot, dpi=150)
+            plt.show()
+            plt.close(fig)
+    finally:
+        bench_models.clear()
+        del bench_models, bench_loader
+        gc.collect()
+        torch.cuda.empty_cache()
+        log("Cleared benchmark models from GPU 0 VRAM")
 ''',
     )
 
@@ -1821,6 +1888,7 @@ against `BUDGET_SEC` (`10.8 h`).""",
     best = fallback
     total_vram = torch.cuda.get_device_properties(device).total_memory
     for bs in candidates:
+        oom = False
         try:
             torch.cuda.reset_peak_memory_stats(device)
             with (
@@ -1840,6 +1908,8 @@ against `BUDGET_SEC` (`10.8 h`).""",
             else:
                 break
         except torch.cuda.OutOfMemoryError:
+            oom = True
+        if oom:
             gc.collect()
             torch.cuda.empty_cache()
             break
@@ -1986,6 +2056,8 @@ with heartbeat("Probing safe batch sizes and timing pilot"):
                         rgb, SEAM_PAD, SEAM_PAD, SEAM_PAD, SEAM_PAD, cv2.BORDER_REFLECT_101
                     )
                 )
+            if not padded_list:
+                continue
             if max(h, w) + 2 * SEAM_PAD <= tsize:
                 batch_t = (
                     torch.from_numpy(np.stack(padded_list, axis=0))
@@ -2007,7 +2079,9 @@ with heartbeat("Probing safe batch sizes and timing pilot"):
                 for arr in out_u8:
                     cv2.imencode(".png", arr, [cv2.IMWRITE_PNG_COMPRESSION, PNG_COMPRESSION])
             else:
+                step_p = max(32, tsize - TILE_OVERLAP)
                 for p_arr in padded_list:
+                    ph, pw = p_arr.shape[:2]
                     t_one = (
                         torch.from_numpy(p_arr)
                         .permute(2, 0, 1)
@@ -2015,20 +2089,39 @@ with heartbeat("Probing safe batch sizes and timing pilot"):
                         .to(probe_dev, dtype=torch.float32)
                         / 255.0
                     )
-                    with (
-                        torch.inference_mode(),
-                        torch.amp.autocast("cuda", dtype=torch.float16),
-                    ):
-                        pred = mdl(t_one.to(memory_format=torch.channels_last)).float()
-                    sr = (
-                        torch.clamp(
-                            torch.round(pred[0].permute(1, 2, 0) * 255.0), 0, 255
-                        )
-                        .to(torch.uint8)
-                        .cpu()
-                        .numpy()
-                    )
-                    cv2.imencode(".png", sr, [cv2.IMWRITE_PNG_COMPRESSION, PNG_COMPRESSION])
+                    ys_p = list(range(0, max(1, ph - tsize + 1), step_p))
+                    if ys_p[-1] + tsize < ph:
+                        ys_p.append(max(0, ph - tsize))
+                    xs_p = list(range(0, max(1, pw - tsize + 1), step_p))
+                    if xs_p[-1] + tsize < pw:
+                        xs_p.append(max(0, pw - tsize))
+                    for y0 in ys_p:
+                        y1 = min(ph, y0 + tsize)
+                        for x0 in xs_p:
+                            x1 = min(pw, x0 + tsize)
+                            patch = t_one[:, :, y0:y1, x0:x1].to(
+                                memory_format=torch.channels_last
+                            )
+                            with (
+                                torch.inference_mode(),
+                                torch.amp.autocast("cuda", dtype=torch.float16),
+                            ):
+                                pred = mdl(patch).float()
+                            sr = (
+                                torch.clamp(
+                                    torch.round(pred[0].permute(1, 2, 0) * 255.0),
+                                    0,
+                                    255,
+                                )
+                                .to(torch.uint8)
+                                .cpu()
+                                .numpy()
+                            )
+                            cv2.imencode(
+                                ".png",
+                                sr,
+                                [cv2.IMWRITE_PNG_COMPRESSION, PNG_COMPRESSION],
+                            )
 
     torch.cuda.synchronize(probe_dev)
     pilot_sec = max(1e-3, time.time() - t_pilot)
@@ -2130,7 +2223,11 @@ for spec in worker_specs:
         spec["log"].unlink()
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = str(spec["idx"])
-    env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+    env["GTA4_ALLOC_PROBED"] = "1"
+    if CUDA_ALLOC_CONF:
+        env["PYTORCH_CUDA_ALLOC_CONF"] = CUDA_ALLOC_CONF
+    else:
+        env.pop("PYTORCH_CUDA_ALLOC_CONF", None)
     cmd = [
         sys.executable,
         str(SRC_DIR / "upscale_worker.py"),
@@ -2239,6 +2336,12 @@ try:
                 )
 
         if all_done:
+            for spec in worker_specs:
+                if spec["partial"]:
+                    text = spec["partial"].decode("utf-8", errors="replace").rstrip()
+                    if text:
+                        log(f"[{spec['label']}] {text}")
+                    spec["partial"] = b""
             break
 
         if now - last_summary_log >= STATUS_INTERVAL_SEC:
@@ -2391,6 +2494,8 @@ with guard("verification_and_plots"):
     norm_lens = []
     for r in norm_sample:
         bgr = cv2.imread(str(OUT_ROOT / r["output_relpath"]), cv2.IMREAD_COLOR)
+        if bgr is None:
+            continue
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 127.5 - 1.0
         lengths = np.sqrt(np.sum(rgb * rgb, axis=-1))
         norm_lens.append(float(np.median(lengths)))
@@ -2582,6 +2687,7 @@ all_files = [
     if path.is_file()
     and path != ZIP_PATH
     and not path.name.endswith(".zip.tmp")
+    and not any(part.startswith(".") for part in path.relative_to(WORK).parts)
     and not EXCLUDE_PARTS.intersection(path.relative_to(WORK).parts)
 ]
 existing_assets = [p for p in all_files if ASSETS_DIR in p.parents]
