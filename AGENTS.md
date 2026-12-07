@@ -6,6 +6,8 @@ Last verified: 2026-12-07.
 ## Commands
 
 - Extract all GTA IV textures to PNG and build manifest: `python scripts/extract_all_textures.py --game "D:\Games\Grand Theft Auto IV"`
+- Build all eight Kaggle 2x upscaling shard notebooks: `python scripts/build_kaggle_notebooks.py`
+- Lint Python scripts: `.venv/Scripts/python -m ruff check scripts/build_kaggle_notebooks.py`
 
 ## Conventions
 

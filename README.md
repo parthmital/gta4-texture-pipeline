@@ -8,6 +8,7 @@ A repo-local extraction and replacement workspace for Grand Theft Auto IV: The C
 - [Tech Stack](#tech-stack)
 - [Structure](#structure)
 - [Scripts](#scripts)
+- [Notebooks](#notebooks)
 - [Metrics](#metrics)
 - [Known Limitations](#known-limitations)
 - [Documentation](#documentation)
@@ -23,16 +24,22 @@ A repo-local extraction and replacement workspace for Grand Theft Auto IV: The C
 
    Expected result: extracts all `.wtd` and embedded `.wdr` textures as PNG files under `extracted-textures/assets/`, preserving `<archive_vpath>/<container.ext>/<texture_name>.png`, and writes `extracted-textures/manifest.csv`, `extracted-textures/summary.json`, and `extracted-textures/errors.csv`.
 
-3. Upscale the PNG files from `extracted-textures/assets/` into `upscaled-textures/assets/`, keeping the exact same relative folder and file names (for example `upscaled-textures/assets/pc/models/cdimages/vehicles.img/admiral.wtd/admiral_badges.png`).
-4. Keep normal maps (`*_n`, `*_normal`) and specular maps (`*_s`, `*_spec`) separated from naive colour upscaling when running your upscaler, and keep output dimensions as powers of two.
+3. Upload `extracted-textures/` once as a Kaggle Dataset (17.74 GB, containing `assets/` and `manifest.csv`).
+4. Run all eight balanced shard notebooks (`notebooks/gta4-upscale-01-shard1.ipynb` through `notebooks/gta4-upscale-08-shard8.ipynb`) on Kaggle with **GPU T4 x2** and **Internet On**, then extract each shard's `outputs.zip` into `upscaled-textures/`.
+5. Regenerate the eight notebooks cleanly after any pipeline edit with:
+
+   ```powershell
+   python scripts/build_kaggle_notebooks.py
+   ```
 
 ## Tech Stack
 
-| Component            | Version               | Purpose                                                          | Where used                        |
-| -------------------- | --------------------- | ---------------------------------------------------------------- | --------------------------------- |
-| Python               | 3.13.18               | Parallel orchestration and manifest generation                   | `scripts/extract_all_textures.py` |
-| OpenRAGE             | v0.8.0                | IMG3/RPF2/RPF3 archive reader and `.wtd`/`.wdr` texture exporter | `.agent-local/tools/openrage/`    |
-| FusionFix OverLoader | Installed in game dir | Loads `.img`, `.rpf`, and loose `.wtd` overrides from `update/`  | `Grand Theft Auto IV/update/`     |
+| Component            | Version               | Purpose                                                          | Where used                     |
+| -------------------- | --------------------- | ---------------------------------------------------------------- | ------------------------------ |
+| Python               | 3.13.18               | Parallel orchestration, manifest generation, notebook building   | `scripts/`                     |
+| OpenRAGE             | v0.8.0                | IMG3/RPF2/RPF3 archive reader and `.wtd`/`.wdr` texture exporter | `.agent-local/tools/openrage/` |
+| FusionFix OverLoader | Installed in game dir | Loads `.img`, `.rpf`, and loose `.wtd` overrides from `update/`  | `Grand Theft Auto IV/update/`  |
+| Spandrel + PyTorch   | `spandrel==0.4.2`     | FP16 super-resolution inference on Kaggle GPU T4 x2              | `notebooks/`                   |
 
 ## Structure
 
@@ -50,7 +57,17 @@ gta4-texture-pipeline/
     errors.csv
     manifest.csv
     summary.json
+  notebooks/
+    gta4-upscale-01-shard1.ipynb
+    gta4-upscale-02-shard2.ipynb
+    gta4-upscale-03-shard3.ipynb
+    gta4-upscale-04-shard4.ipynb
+    gta4-upscale-05-shard5.ipynb
+    gta4-upscale-06-shard6.ipynb
+    gta4-upscale-07-shard7.ipynb
+    gta4-upscale-08-shard8.ipynb
   scripts/
+    build_kaggle_notebooks.py
     extract_all_textures.py
   upscaled-textures/
     assets/
@@ -60,11 +77,16 @@ gta4-texture-pipeline/
   RESEARCH.md
 ```
 
-Tracked files live at the root and in `scripts/`. Tool binaries, logs, caches, extracted PNGs, and upscaled PNGs are ignored in `.gitignore`.
+Tracked files live at the root, in `scripts/`, and in `notebooks/`. Tool binaries, logs, caches, extracted PNGs, and upscaled PNGs are ignored in `.gitignore`.
 
 ## Scripts
 
 - `scripts/extract_all_textures.py`: Enumerates all `.img`, `.rpf`, and loose `.wtd` files in a GTA IV installation, extracts `.wtd` and embedded `.wdr` textures to PNG via OpenRAGE (with automatic RSC5 safe-name sanitization for FusionFix `memory:$...:` texture names), and records dimensions, pixel formats, and mip counts in `manifest.csv`.
+- `scripts/build_kaggle_notebooks.py`: Generates all eight deterministic LPT-sharded Kaggle GPU T4 x2 notebooks (`notebooks/gta4-upscale-01-shard1.ipynb` through `08-shard8.ipynb`) using `nbformat` 4.5, preserving existing cell IDs.
+
+## Notebooks
+
+- `notebooks/gta4-upscale-01-shard1.ipynb` through `notebooks/gta4-upscale-08-shard8.ipynb`: Self-contained Kaggle GPU T4 x2 notebooks that each upscale ~17,431 textures (`1,825.3` input MPix, `7,301.4` 2x output MPix) using `2xAoMR_mosr` (BC1/BC2/BC3/L8), `2xPublic_realplksr_dysample_layernorm_real` (`BGRA`/`B8G8R8A8`), `4x-Normal-RG0-BC1` (0.5x downscale plus tangent Z renormalization), and `2xNomosUni_span_multijpg` (alpha masks after RGB bleed dilation), outputting `outputs.zip` per shard. Runtime and upscaled output metrics are unverified until executed on Kaggle GPU T4 x2.
 
 ## Metrics
 
