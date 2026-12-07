@@ -28,13 +28,13 @@ Last verified: 2026-12-07.
 
 ## 2x AI Texture Upscaling Stack for Kaggle GPU T4 x2 (2026-12-07)
 
-**Brief:** Choose the 2x upscaling model stack, Python inference runtime, and execution topology for all 139,451 extracted GTA IV PNG textures (14,602.7 input megapixels, 17.74 GB on disk) targeting Kaggle GPU T4 x2 (2 x 16 GB VRAM, FP16 Tensor Cores, 12-hour session limit, ~20 GB `/kaggle/working/` cap, ~30 GPU hours/week quota).
+**Brief:** Choose the 2x upscaling model stack, Python inference runtime, and execution topology for all 139,451 extracted GTA IV PNG textures (14,602.7 input megapixels, 17.75 GB PNGs on disk) targeting Kaggle GPU T4 x2 (2 x 16 GB VRAM, FP16 Tensor Cores, 12-hour session limit, ~20 GB `/kaggle/working/` cap, ~30 GPU hours/week quota).
 
 **Scope:** Inspected PyPI (`spandrel`), `chaiNNer-org/spandrel` architecture sources, `OpenModelDB/open-model-database`, `Phhofm/models`, `Kim2091/Kim2091-Models`, `RunDevelopment/rundev-models`, and Kaggle platform limit documentation on 2026-12-07.
 
 **Findings:**
 
-- **Inference loader (`spandrel` 0.4.2, MIT, Python >= 3.10):** Auto-detects architectures and scale factors from `.pth` and `.safetensors` checkpoints. Source inspection of `spandrel` architectures confirms `MoSR`, `SPAN`, `ESRGAN`, and `PLKSR` (`RealPLKSR` with `LayerNorm`) expose `supports_half=True`, whereas `DAT`, `SwinIR`, `RGT`, and `RealPLKSR` without `LayerNorm` set `supports_half=False` (forcing slow FP32 execution on T4, which lacks fast BF16).
+- **Inference loader (`spandrel` 0.4.2, MIT, Python >= 3.10):** Auto-detects architectures and scale factors from `.pth` and `.safetensors` checkpoints. Source inspection of `spandrel` architectures confirms `MoSR`, `SPAN`, `ESRGAN`, and `PLKSR` (`RealPLKSR` with `LayerNorm`) expose `supports_half=True`, whereas `DAT`, `SwinIR`, `RGT`, and `RealPLKSR` without `LayerNorm` set `supports_half=False` (forcing FP32 execution on T4, which lacks hardware BF16 Tensor Cores).
 - **BC1/DXT1 game textures (`2xAoMR_mosr`, `MoSR`, 17.12 MB `.pth`, CC-BY-4.0, 2024-09-21):** Pretrained from `4xNomos2_hq_mosr` and trained 510k steps on 13,847 game texture tiles (diffuse, normals, masks) degraded with `nvcompress` BC1 compression, dithering quantization, Gaussian blur, and multiscale downscaling. Directly addresses the 99.88% BC1/BC2/BC3 composition of GTA IV textures in native 2x FP16.
 - **Uncompressed UI/HUD textures (`2xPublic_realplksr_dysample_layernorm_real`, `RealPLKSR-DySample-LN`, 29.51 MB `.safetensors`, Apache-2.0, 2025-06-23):** Native 2x restoration with `LayerNorm` (`supports_half=True`), suited for the 167 uncompressed `BGRA`/`B8G8R8A8` assets without BC1 block noise.
 - **Normal maps (`4x-Normal-RG0-BC1`, `ESRGAN`, 66.96 MB `.pth`, CC0-1.0, 2022-04-02):** Trained on BC1-compressed RG0 normal maps (blue channel zeroed). Empirically, 15,338 sampled GTA IV normal candidates have tangent-space blue median 255 and unit vector median length 1.000. Running RG0 at 4x, anti-aliased `0.5x` bicubic downscaling to 2x, and reconstructing `Z = sqrt(max(0, 1 - nx^2 - ny^2))` with renormalization guarantees valid unit normals without lighting distortion.
