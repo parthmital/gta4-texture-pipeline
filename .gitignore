@@ -1,0 +1,12 @@
+# Repo-local tools, environments, and caches
+.venv/
+.cache/
+.agent-local/
+
+# Extracted and upscaled texture bulk assets
+extracted-textures/
+upscaled-textures/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
