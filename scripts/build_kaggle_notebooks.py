@@ -45,9 +45,11 @@ import argparse
 import collections
 import csv
 import faulthandler
+import gc
 import json
 import re
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -167,16 +169,18 @@ def make_feather_mask(
     tile_w: int,
     overlap: int,
     device: torch.device,
+    feather_y: bool = True,
+    feather_x: bool = True,
 ) -> torch.Tensor:
     """Create a smooth 2D blending window so overlapping tiles leave zero seams."""
     wy = torch.ones(tile_h, dtype=torch.float32, device=device)
     wx = torch.ones(tile_w, dtype=torch.float32, device=device)
     if overlap > 0:
         ramp = torch.linspace(0.05, 1.0, overlap, dtype=torch.float32, device=device)
-        if tile_h > 2 * overlap:
+        if feather_y and tile_h > 2 * overlap:
             wy[:overlap] = ramp
             wy[-overlap:] = torch.flip(ramp, dims=[0])
-        if tile_w > 2 * overlap:
+        if feather_x and tile_w > 2 * overlap:
             wx[:overlap] = ramp
             wx[-overlap:] = torch.flip(ramp, dims=[0])
     return (wy[:, None] * wx[None, :])[None, None, :, :]
@@ -187,8 +191,9 @@ def run_tiled(
     tensor_bchw: torch.Tensor,
     tile_size: int,
     overlap: int,
+    tile_batch: int = 4,
 ) -> torch.Tensor:
-    """Run feathered overlapping tile inference on a single (1, 3, H, W) tensor."""
+    """Run batched feathered overlapping tile inference on a (1, 3, H, W) tensor."""
     _, c, h, w = tensor_bchw.shape
     scale = model_desc.scale
     device = tensor_bchw.device
@@ -211,59 +216,117 @@ def run_tiled(
     if xs[-1] + tile_size < w:
         xs.append(max(0, w - tile_size))
 
+    feather_y = len(ys) > 1
+    feather_x = len(xs) > 1
+    coords = []
     for y0 in ys:
         y1 = min(h, y0 + tile_size)
         for x0 in xs:
             x1 = min(w, x0 + tile_size)
-            patch = tensor_bchw[:, :, y0:y1, x0:x1]
-            with (
-                torch.inference_mode(),
-                torch.amp.autocast("cuda", dtype=torch.float16),
-            ):
-                pred = model_desc(patch.to(memory_format=torch.channels_last)).float()
-            mask = make_feather_mask(
-                pred.shape[2],
-                pred.shape[3],
+            coords.append((y0, y1, x0, x1))
+
+    mask_cache: dict[tuple[int, int], torch.Tensor] = {}
+
+    def get_mask(mh: int, mw: int) -> torch.Tensor:
+        key = (mh, mw)
+        cached = mask_cache.get(key)
+        if cached is None:
+            cached = make_feather_mask(
+                mh,
+                mw,
                 overlap * scale,
                 device,
+                feather_y=feather_y,
+                feather_x=feather_x,
             )
-            oy0, oy1 = y0 * scale, y1 * scale
-            ox0, ox1 = x0 * scale, x1 * scale
-            out_acc[:, :, oy0:oy1, ox0:ox1] += pred * mask
-            weight_acc[:, :, oy0:oy1, ox0:ox1] += mask
+            mask_cache[key] = cached
+        return cached
+
+    # Group tiles by (patch_h, patch_w) so same-shape tiles run in mini-batches
+    grouped: dict[tuple[int, int], list[tuple[int, int, int, int]]] = (
+        collections.defaultdict(list)
+    )
+    for box in coords:
+        y0, y1, x0, x1 = box
+        grouped[(y1 - y0, x1 - x0)].append(box)
+
+    for (ph, pw), boxes in grouped.items():
+        idx = 0
+        cur_bs = max(1, tile_batch)
+        while idx < len(boxes):
+            sub_boxes = boxes[idx : idx + cur_bs]
+            batch_in = torch.cat(
+                [tensor_bchw[:, :, y0:y1, x0:x1] for y0, y1, x0, x1 in sub_boxes],
+                dim=0,
+            ).to(memory_format=torch.channels_last)
+            try:
+                with (
+                    torch.inference_mode(),
+                    torch.amp.autocast("cuda", dtype=torch.float16),
+                ):
+                    preds = model_desc(batch_in).float()
+                mask = get_mask(ph * scale, pw * scale)
+                for b_i, (y0, y1, x0, x1) in enumerate(sub_boxes):
+                    oy0, oy1 = y0 * scale, y1 * scale
+                    ox0, ox1 = x0 * scale, x1 * scale
+                    out_acc[:, :, oy0:oy1, ox0:ox1] += preds[b_i : b_i + 1] * mask
+                    weight_acc[:, :, oy0:oy1, ox0:ox1] += mask
+                idx += len(sub_boxes)
+            except torch.cuda.OutOfMemoryError:
+                del batch_in
+                torch.cuda.empty_cache()
+                if cur_bs > 1:
+                    cur_bs = 1
+                else:
+                    raise
 
     return torch.clamp(out_acc / torch.clamp(weight_acc, min=1e-6), 0.0, 1.0)
 
 
+def run_tiled_safe(
+    model_desc: spandrel.ImageModelDescriptor,
+    tensor_bchw: torch.Tensor,
+    tile_size: int,
+    overlap: int,
+) -> torch.Tensor:
+    """Run tiled inference with stepped tile-size reduction on CUDA OOM."""
+    candidates = []
+    for sz in (tile_size, max(128, tile_size // 2), 128, 96):
+        if sz not in candidates:
+            candidates.append(sz)
+    last_exc: Exception | None = None
+    for sz in candidates:
+        try:
+            return run_tiled(model_desc, tensor_bchw, tile_size=sz, overlap=overlap)
+        except torch.cuda.OutOfMemoryError as exc:
+            last_exc = exc
+            gc.collect()
+            torch.cuda.empty_cache()
+    assert last_exc is not None
+    raise last_exc
+
+
 def run_model_batch(
     model_desc: spandrel.ImageModelDescriptor,
-    tensors: list[torch.Tensor],
+    tensors: torch.Tensor,
     tile_threshold: int,
     tile_size: int,
     overlap: int,
 ) -> list[torch.Tensor]:
-    """Run a same-shape batch on GPU, falling back to tiling on OOM."""
-    _, _, h, w = tensors[0].shape
+    """Run a same-shape BCHW batch on GPU, falling back safely to tiling on OOM."""
+    bs, _, h, w = tensors.shape
     if max(h, w) > tile_threshold:
-        outputs = []
-        for t in tensors:
-            try:
-                outputs.append(
-                    run_tiled(model_desc, t, tile_size=tile_size, overlap=overlap)
-                )
-            except torch.cuda.OutOfMemoryError:
-                torch.cuda.empty_cache()
-                outputs.append(
-                    run_tiled(
-                        model_desc,
-                        t,
-                        tile_size=max(128, tile_size // 2),
-                        overlap=overlap,
-                    )
-                )
-        return outputs
+        return [
+            run_tiled_safe(
+                model_desc,
+                tensors[i : i + 1],
+                tile_size=tile_size,
+                overlap=overlap,
+            )
+            for i in range(bs)
+        ]
 
-    batch = torch.cat(tensors, dim=0).to(memory_format=torch.channels_last)
+    batch = tensors.to(memory_format=torch.channels_last)
     try:
         with (
             torch.inference_mode(),
@@ -272,24 +335,28 @@ def run_model_batch(
             out = model_desc(batch).float()
         return [out[i : i + 1] for i in range(out.shape[0])]
     except torch.cuda.OutOfMemoryError:
+        del batch
+        gc.collect()
         torch.cuda.empty_cache()
         outputs = []
-        for t in tensors:
+        for i in range(bs):
+            single = tensors[i : i + 1]
             try:
                 with (
                     torch.inference_mode(),
                     torch.amp.autocast("cuda", dtype=torch.float16),
                 ):
                     outputs.append(
-                        model_desc(t.to(memory_format=torch.channels_last)).float()
+                        model_desc(single.to(memory_format=torch.channels_last)).float()
                     )
             except torch.cuda.OutOfMemoryError:
+                gc.collect()
                 torch.cuda.empty_cache()
                 outputs.append(
-                    run_tiled(
+                    run_tiled_safe(
                         model_desc,
-                        t,
-                        tile_size=max(128, tile_size // 2),
+                        single,
+                        tile_size=tile_size,
                         overlap=overlap,
                     )
                 )
@@ -367,8 +434,9 @@ def encode_and_save_png(
         )
     if not ok:
         raise RuntimeError(f"cv2.imencode failed for {out_path}")
-    out_path.write_bytes(buf.tobytes())
-    return str(out_path), int(out_path.stat().st_size)
+    raw = buf.tobytes()
+    out_path.write_bytes(raw)
+    return str(out_path), len(raw)
 
 
 def load_models(
@@ -405,11 +473,11 @@ def main() -> int:
     parser.add_argument("--log-file", type=Path, required=True)
     parser.add_argument("--status-file", type=Path, required=True)
     parser.add_argument("--batch-map", type=str, required=True)
-    parser.add_argument("--tile-size", type=int, default=384)
-    parser.add_argument("--normal-tile-size", type=int, default=256)
+    parser.add_argument("--tile-size", type=int, default=544)
+    parser.add_argument("--normal-tile-size", type=int, default=288)
     parser.add_argument("--overlap", type=int, default=24)
     parser.add_argument("--pad", type=int, default=16)
-    parser.add_argument("--png-compression", type=int, default=6)
+    parser.add_argument("--png-compression", type=int, default=4)
     parser.add_argument("--io-threads", type=int, default=2)
     parser.add_argument("--gpu-label", type=str, default="gpu0")
     args = parser.parse_args()
@@ -435,41 +503,51 @@ def main() -> int:
 
     def decode_row(row: dict[str, str]) -> dict[str, Any]:
         in_path = args.input_root / row["output_relpath"]
-        rgb, alpha, is_gray = load_image_rgba(in_path)
-        h, w = rgb.shape[:2]
-        normal = is_verified_normal(row["texture_name"], rgb)
-        fmt = row["pixel_format"].upper()
-        if normal:
-            model_key = "normal_4x"
-            rgb_in = rgb.copy()
-            rgb_in[:, :, 2] = 0
-        elif fmt in ("BGRA", "B8G8R8A8"):
-            model_key = "ui_2x"
-            rgb_in = rgb
-        else:
-            model_key = "game_2x"
-            rgb_in = rgb
+        try:
+            rgb, alpha, is_gray = load_image_rgba(in_path)
+            h, w = rgb.shape[:2]
+            normal = is_verified_normal(row["texture_name"], rgb)
+            fmt = row["pixel_format"].upper()
+            if normal:
+                model_key = "normal_4x"
+                rgb_in = rgb.copy()
+                rgb_in[:, :, 2] = 0
+            elif fmt in ("BGRA", "B8G8R8A8"):
+                model_key = "ui_2x"
+                rgb_in = rgb
+            else:
+                model_key = "game_2x"
+                rgb_in = rgb
 
-        if alpha is not None:
-            rgb_in = bleed_rgb_into_transparent(rgb_in, alpha)
+            if alpha is not None:
+                rgb_in = bleed_rgb_into_transparent(rgb_in, alpha)
 
-        padded_rgb, pad_mode = smart_pad(rgb_in, pad=args.pad)
-        padded_alpha = None
-        if alpha is not None:
-            a3 = np.repeat(alpha[:, :, None], 3, axis=2)
-            padded_alpha, _ = smart_pad(a3, pad=args.pad)
+            padded_rgb, pad_mode = smart_pad(rgb_in, pad=args.pad)
+            padded_alpha = None
+            if alpha is not None:
+                a3 = np.repeat(alpha[:, :, None], 3, axis=2)
+                padded_alpha, _ = smart_pad(a3, pad=args.pad)
 
-        return {
-            "row": row,
-            "h": h,
-            "w": w,
-            "is_gray": is_gray,
-            "normal": normal,
-            "model_key": model_key,
-            "pad_mode": pad_mode,
-            "padded_rgb": padded_rgb,
-            "padded_alpha": padded_alpha,
-        }
+            return {
+                "ok": True,
+                "row": row,
+                "h": h,
+                "w": w,
+                "is_gray": is_gray,
+                "normal": normal,
+                "model_key": model_key,
+                "pad_mode": pad_mode,
+                "padded_rgb": padded_rgb,
+                "padded_alpha": padded_alpha,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "row": row,
+                "h": int(row.get("height", 0) or 0),
+                "w": int(row.get("width", 0) or 0),
+                "error": str(exc),
+            }
 
     buckets: dict[tuple[str, int, int], list[dict[str, str]]] = (
         collections.defaultdict(list)
@@ -486,19 +564,23 @@ def main() -> int:
     def target_bs(h: int, w: int, has_norm: bool) -> int:
         mx = max(h, w) + 2 * args.pad
         if has_norm:
+            if mx <= 96:
+                return batch_map.get("n96", 8)
             if mx <= 160:
-                return min(4, batch_map.get("160", 8))
+                return batch_map.get("n160", 4)
             if mx <= 288:
-                return min(2, batch_map.get("288", 4))
+                return batch_map.get("n288", 2)
             return 1
         if mx <= 96:
-            return batch_map.get("96", 16)
+            return batch_map.get("96", 32)
         if mx <= 160:
-            return batch_map.get("160", 8)
+            return batch_map.get("160", 24)
         if mx <= 288:
-            return batch_map.get("288", 4)
+            return batch_map.get("288", 12)
         if mx <= 352:
-            return batch_map.get("352", 2)
+            return batch_map.get("352", 6)
+        if mx <= 544:
+            return batch_map.get("544", 2)
         return 1
 
     work_chunks: list[list[dict[str, str]]] = []
@@ -507,7 +589,7 @@ def main() -> int:
         key=lambda kv: (kv[0][1] * kv[0][2], kv[0][0]),
     )
     for (tag, h, w), grp in sorted_buckets:
-        bs = target_bs(h, w, tag.endswith("_N"))
+        bs = max(1, target_bs(h, w, tag.endswith("_N")))
         for idx in range(0, len(grp), bs):
             work_chunks.append(grp[idx : idx + bs])
 
@@ -537,64 +619,218 @@ def main() -> int:
         },
     )
 
-    def to_bchw(arr: np.ndarray) -> torch.Tensor:
-        t = torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0)
-        return t.to(device=device, dtype=torch.float32) / 255.0
+    def stack_bchw(arrays: list[np.ndarray]) -> torch.Tensor:
+        batch_u8 = np.stack(arrays, axis=0)
+        return (
+            torch.from_numpy(batch_u8)
+            .permute(0, 3, 1, 2)
+            .to(device=device, non_blocking=True)
+            .float()
+            / 255.0
+        )
+
+    def record_error(
+        row: dict[str, str],
+        w: int,
+        h: int,
+        model_key: str,
+        is_normal: bool,
+        has_alpha: bool,
+        pad_mode: str,
+        err_msg: str,
+    ) -> None:
+        nonlocal done, done_mpix, errors
+        errors += 1
+        rel = row["output_relpath"]
+        wlog(args.log_file, f"{args.gpu_label} ERROR {rel}: {err_msg}")
+        results.append(
+            {
+                "output_relpath": rel,
+                "in_width": w,
+                "in_height": h,
+                "out_width": 0,
+                "out_height": 0,
+                "pixel_format": row["pixel_format"],
+                "model_used": model_key,
+                "is_normal": int(is_normal),
+                "has_alpha": int(has_alpha),
+                "pad_mode": pad_mode,
+                "out_bytes": 0,
+                "status": f"error: {err_msg}",
+            }
+        )
+        done += 1
+        done_mpix += (w * h) / 1e6
+
+    def collect_one_save(fut: Any, it: dict[str, Any]) -> None:
+        nonlocal done, done_mpix, total_out_bytes
+        rel = it["row"]["output_relpath"]
+        try:
+            _, sz = fut.result(timeout=180)
+            total_out_bytes += sz
+            results.append(
+                {
+                    "output_relpath": rel,
+                    "in_width": it["w"],
+                    "in_height": it["h"],
+                    "out_width": it["w"] * 2,
+                    "out_height": it["h"] * 2,
+                    "pixel_format": it["row"]["pixel_format"],
+                    "model_used": it["model_key"],
+                    "is_normal": int(it["normal"]),
+                    "has_alpha": int(it["padded_alpha"] is not None),
+                    "pad_mode": it["pad_mode"],
+                    "out_bytes": sz,
+                    "status": "ok",
+                }
+            )
+            done += 1
+            done_mpix += (it["w"] * it["h"]) / 1e6
+        except Exception as exc:
+            record_error(
+                it["row"],
+                it["w"],
+                it["h"],
+                it["model_key"],
+                it["normal"],
+                it["padded_alpha"] is not None,
+                it["pad_mode"],
+                str(exc),
+            )
+
+    def maybe_log_progress(force: bool = False) -> None:
+        nonlocal last_log
+        now = time.time()
+        if not force and now - last_log < 60:
+            return
+        elapsed = max(1e-3, now - start_time)
+        rate_mpix = done_mpix / elapsed
+        eta_min = ((total_rows - done) * (elapsed / max(1, done))) / 60.0
+        vram_gb = torch.cuda.max_memory_allocated(0) / 1e9
+        pct = 100.0 * done / max(1, total_rows)
+        wlog(
+            args.log_file,
+            f"{args.gpu_label} progress: {done}/{total_rows} ({pct:.1f}%), "
+            f"{done_mpix:.1f} in_mpix ({rate_mpix:.2f} MPix/s), "
+            f"out={total_out_bytes / 1e9:.2f} GB, "
+            f"peak_vram={vram_gb:.2f} GB, "
+            f"errors={errors}, ETA {eta_min:.1f} min",
+        )
+        write_status(
+            args.status_file,
+            {
+                "gpu": args.gpu_label,
+                "done": done,
+                "total": total_rows,
+                "mpix": round(done_mpix, 2),
+                "rate_mpix_s": round(rate_mpix, 3),
+                "out_gb": round(total_out_bytes / 1e9, 3),
+                "vram_gb": round(vram_gb, 2),
+                "errors": errors,
+                "ts": now,
+            },
+        )
+        last_log = now
 
     with (
         ThreadPoolExecutor(max_workers=args.io_threads) as decode_pool,
         ThreadPoolExecutor(max_workers=args.io_threads) as save_pool,
     ):
-        pending_saves = []
-        for chunk in work_chunks:
-            decoded_items = list(decode_pool.map(decode_row, chunk))
+
+        def decode_chunk(chunk_rows: list[dict[str, str]]) -> list[dict[str, Any]]:
+            return list(decode_pool.map(decode_row, chunk_rows))
+
+        pending_saves: deque[tuple[Any, dict[str, Any]]] = deque()
+        next_decode_fut = (
+            decode_pool.submit(decode_chunk, work_chunks[0]) if work_chunks else None
+        )
+
+        for c_idx in range(len(work_chunks)):
+            assert next_decode_fut is not None
+            decoded_items = next_decode_fut.result(timeout=300)
+            if c_idx + 1 < len(work_chunks):
+                next_decode_fut = decode_pool.submit(
+                    decode_chunk, work_chunks[c_idx + 1]
+                )
+            else:
+                next_decode_fut = None
+
             by_model: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
             for item in decoded_items:
+                if not item["ok"]:
+                    record_error(
+                        item["row"],
+                        item["w"],
+                        item["h"],
+                        "decode_error",
+                        False,
+                        False,
+                        "none",
+                        item["error"],
+                    )
+                    continue
                 by_model[item["model_key"]].append(item)
 
             save_jobs = []
             for mkey, mitems in by_model.items():
                 model_desc = models[mkey]
-                tensors = [to_bchw(it["padded_rgb"]) for it in mitems]
                 is_norm_model = mkey == "normal_4x"
                 tsize = args.normal_tile_size if is_norm_model else args.tile_size
-                outs = run_model_batch(
-                    model_desc,
-                    tensors,
-                    tile_threshold=tsize,
-                    tile_size=tsize,
-                    overlap=args.overlap,
-                )
-
-                alpha_items = [it for it in mitems if it["padded_alpha"] is not None]
-                alpha_outs: dict[int, np.ndarray] = {}
-                if alpha_items:
-                    a_tensors = [to_bchw(it["padded_alpha"]) for it in alpha_items]
-                    a_preds = run_model_batch(
-                        models["alpha_2x"],
-                        a_tensors,
-                        tile_threshold=args.tile_size,
-                        tile_size=args.tile_size,
+                try:
+                    tensors = stack_bchw([it["padded_rgb"] for it in mitems])
+                    outs = run_model_batch(
+                        model_desc,
+                        tensors,
+                        tile_threshold=tsize,
+                        tile_size=tsize,
                         overlap=args.overlap,
                     )
-                    for it, a_pred in zip(alpha_items, a_preds):
-                        a_hwc = tensor_to_uint8_crop(
-                            a_pred,
-                            it["h"] * 2,
-                            it["w"] * 2,
-                            args.pad,
-                        )
-                        alpha_outs[id(it)] = a_hwc[:, :, 0]
 
-                for it, pred in zip(mitems, outs):
-                    th, tw = it["h"] * 2, it["w"] * 2
-                    if it["normal"]:
-                        rgb_out = reconstruct_normal_2x(pred, th, tw, args.pad)
-                    else:
-                        rgb_out = tensor_to_uint8_crop(pred, th, tw, args.pad)
-                    a_out = alpha_outs.get(id(it))
-                    out_path = args.output_root / it["row"]["output_relpath"]
-                    save_jobs.append((it, out_path, rgb_out, a_out))
+                    alpha_items = [
+                        it for it in mitems if it["padded_alpha"] is not None
+                    ]
+                    alpha_outs: dict[int, np.ndarray] = {}
+                    if alpha_items:
+                        a_tensors = stack_bchw(
+                            [it["padded_alpha"] for it in alpha_items]
+                        )
+                        a_preds = run_model_batch(
+                            models["alpha_2x"],
+                            a_tensors,
+                            tile_threshold=args.tile_size,
+                            tile_size=args.tile_size,
+                            overlap=args.overlap,
+                        )
+                        for it, a_pred in zip(alpha_items, a_preds):
+                            a_hwc = tensor_to_uint8_crop(
+                                a_pred,
+                                it["h"] * 2,
+                                it["w"] * 2,
+                                args.pad,
+                            )
+                            alpha_outs[id(it)] = a_hwc[:, :, 0]
+
+                    for it, pred in zip(mitems, outs):
+                        th, tw = it["h"] * 2, it["w"] * 2
+                        if it["normal"]:
+                            rgb_out = reconstruct_normal_2x(pred, th, tw, args.pad)
+                        else:
+                            rgb_out = tensor_to_uint8_crop(pred, th, tw, args.pad)
+                        a_out = alpha_outs.get(id(it))
+                        out_path = args.output_root / it["row"]["output_relpath"]
+                        save_jobs.append((it, out_path, rgb_out, a_out))
+                except Exception as exc:
+                    for it in mitems:
+                        record_error(
+                            it["row"],
+                            it["w"],
+                            it["h"],
+                            it["model_key"],
+                            it["normal"],
+                            it["padded_alpha"] is not None,
+                            it["pad_mode"],
+                            f"inference: {exc}",
+                        )
 
             for it, out_path, rgb_out, a_out in save_jobs:
                 gray_flag = it["is_gray"] and a_out is None
@@ -604,132 +840,24 @@ def main() -> int:
                 )
                 pending_saves.append((fut, it))
 
-            if len(pending_saves) >= 64:
-                for fut, it in pending_saves:
-                    rel = it["row"]["output_relpath"]
-                    try:
-                        _, sz = fut.result(timeout=120)
-                        total_out_bytes += sz
-                        results.append(
-                            {
-                                "output_relpath": rel,
-                                "in_width": it["w"],
-                                "in_height": it["h"],
-                                "out_width": it["w"] * 2,
-                                "out_height": it["h"] * 2,
-                                "pixel_format": it["row"]["pixel_format"],
-                                "model_used": it["model_key"],
-                                "is_normal": int(it["normal"]),
-                                "has_alpha": int(it["padded_alpha"] is not None),
-                                "pad_mode": it["pad_mode"],
-                                "out_bytes": sz,
-                                "status": "ok",
-                            }
-                        )
-                    except Exception as exc:
-                        errors += 1
-                        wlog(
-                            args.log_file,
-                            f"{args.gpu_label} ERROR saving {rel}: {exc}",
-                        )
-                        results.append(
-                            {
-                                "output_relpath": rel,
-                                "in_width": it["w"],
-                                "in_height": it["h"],
-                                "out_width": 0,
-                                "out_height": 0,
-                                "pixel_format": it["row"]["pixel_format"],
-                                "model_used": it["model_key"],
-                                "is_normal": int(it["normal"]),
-                                "has_alpha": int(it["padded_alpha"] is not None),
-                                "pad_mode": it["pad_mode"],
-                                "out_bytes": 0,
-                                "status": f"error: {exc}",
-                            }
-                        )
-                    done += 1
-                    done_mpix += (it["w"] * it["h"]) / 1e6
-                pending_saves.clear()
-                faulthandler.dump_traceback_later(
-                    STALL_DUMP_SECONDS,
-                    repeat=True,
-                    file=faulthandler_handle,
-                )
+            while pending_saves and (
+                len(pending_saves) >= 128 or pending_saves[0][0].done()
+            ):
+                fut, it = pending_saves.popleft()
+                collect_one_save(fut, it)
 
-                now = time.time()
-                if now - last_log >= 60 or done == total_rows:
-                    elapsed = max(1e-3, now - start_time)
-                    rate_mpix = done_mpix / elapsed
-                    eta_min = ((total_rows - done) * (elapsed / max(1, done))) / 60.0
-                    vram_gb = torch.cuda.max_memory_allocated(0) / 1e9
-                    pct = 100.0 * done / total_rows
-                    wlog(
-                        args.log_file,
-                        f"{args.gpu_label} progress: {done}/{total_rows} ({pct:.1f}%), "
-                        f"{done_mpix:.1f} in_mpix ({rate_mpix:.2f} MPix/s), "
-                        f"out={total_out_bytes / 1e9:.2f} GB, "
-                        f"peak_vram={vram_gb:.2f} GB, "
-                        f"errors={errors}, ETA {eta_min:.1f} min",
-                    )
-                    write_status(
-                        args.status_file,
-                        {
-                            "gpu": args.gpu_label,
-                            "done": done,
-                            "total": total_rows,
-                            "mpix": round(done_mpix, 2),
-                            "rate_mpix_s": round(rate_mpix, 3),
-                            "out_gb": round(total_out_bytes / 1e9, 3),
-                            "vram_gb": round(vram_gb, 2),
-                            "errors": errors,
-                            "ts": now,
-                        },
-                    )
-                    last_log = now
+            faulthandler.dump_traceback_later(
+                STALL_DUMP_SECONDS,
+                repeat=True,
+                file=faulthandler_handle,
+            )
+            maybe_log_progress()
 
-        for fut, it in pending_saves:
-            rel = it["row"]["output_relpath"]
-            try:
-                _, sz = fut.result(timeout=120)
-                total_out_bytes += sz
-                results.append(
-                    {
-                        "output_relpath": rel,
-                        "in_width": it["w"],
-                        "in_height": it["h"],
-                        "out_width": it["w"] * 2,
-                        "out_height": it["h"] * 2,
-                        "pixel_format": it["row"]["pixel_format"],
-                        "model_used": it["model_key"],
-                        "is_normal": int(it["normal"]),
-                        "has_alpha": int(it["padded_alpha"] is not None),
-                        "pad_mode": it["pad_mode"],
-                        "out_bytes": sz,
-                        "status": "ok",
-                    }
-                )
-            except Exception as exc:
-                errors += 1
-                wlog(args.log_file, f"{args.gpu_label} ERROR saving {rel}: {exc}")
-                results.append(
-                    {
-                        "output_relpath": rel,
-                        "in_width": it["w"],
-                        "in_height": it["h"],
-                        "out_width": 0,
-                        "out_height": 0,
-                        "pixel_format": it["row"]["pixel_format"],
-                        "model_used": it["model_key"],
-                        "is_normal": int(it["normal"]),
-                        "has_alpha": int(it["padded_alpha"] is not None),
-                        "pad_mode": it["pad_mode"],
-                        "out_bytes": 0,
-                        "status": f"error: {exc}",
-                    }
-                )
-            done += 1
-            done_mpix += (it["w"] * it["h"]) / 1e6
+        while pending_saves:
+            fut, it = pending_saves.popleft()
+            collect_one_save(fut, it)
+
+        maybe_log_progress(force=True)
 
     faulthandler.cancel_dump_traceback_later()
     faulthandler_handle.close()
@@ -798,18 +926,20 @@ quality using domain-matched super-resolution models.
 
 ## Why 8 Balanced Shards
 
-- Kaggle limits `/kaggle/working/` persistent storage to roughly `19.5 GB` (`20 GB`
-  ceiling), and creating `/kaggle/working/outputs.zip` alongside the upscaled files
-  temporarily doubles disk usage during zipping.
-- At 2x resolution (`58,410.8` output megapixels across all textures), full 24-bit and
-  32-bit PNG output is estimated at `40 to 55 GB`, which cannot fit inside a single
-  `/kaggle/working/` directory.
+- Kaggle limits `/kaggle/working/` persistent storage to roughly `19.5 to 20.9 GB`
+  (`20 GB` nominal ceiling), and empirical Shard 1 and 2 runs showed that 2x PNG
+  output per 1/8th shard is `~10.6 to 11.2 GB` (`~85 to 90 GB` across all 8 shards,
+  roughly `4.8x` the `2.21 GB` input PNG size).
+- Keeping `17,431` loose PNG files alongside `outputs.zip` exceeds both the `20 GB`
+  working-disk cap (`~21.3 GB`) and Kaggle's `~500`-file Output tab limit.
 - Splitting deterministically by cumulative input pixel area (LPT bin-packing on
   `manifest.csv`) gives **8 independent shards** of roughly `17,431` textures (`1,825.3`
-  input megapixels, `7,301.4` output megapixels, `2.22 GB` input PNGs) each.
-- Every shard is completely self-contained, writes collision-free shard manifests,
-  metrics, and plots, and outputs roughly `5.0 to 7.0 GB` of upscaled PNGs (`10 to
-  14 GB` peak while zipping), fitting comfortably inside `/kaggle/working/`.
+  input megapixels, `7,301.4` output megapixels, `2.21 GB` input PNGs) each.
+- Every shard is completely self-contained, verifies all outputs on disk, and in the
+  final step cleans temporary weights/scripts and **moves** `upscaled-textures/assets/`
+  into `/kaggle/working/outputs.zip` (unlinking each raw PNG after archiving and
+  flushing). Peak `/kaggle/working/` usage stays around `~11 GB` (`~10 GB` headroom),
+  and fewer than `30` files remain in the Output tab.
 
 ## Material-Aware Model Pipeline (All FP16-Capable)
 
@@ -828,33 +958,28 @@ quality using domain-matched super-resolution models.
    `alpha == 0` pixels before RGB upscaling to eliminate dark halos, plus
    `2xNomosUni_span_multijpg` (`SPAN`, native 2x, `CC-BY-4.0`) on `[A, A, A]`.
 5. **Seam and Tile Handling**: Circular `wrap` padding for seamless tileable textures
-   (`reflect_101` otherwise, `replicate` under `32px`), resolution-bucketed batching for
-   small textures, and cosine-feathered overlapping tiling above `384px`.
+   (`reflect_101` otherwise, `replicate` under `32px`), resolution-bucketed batching up
+   to `544px` padded (`512x512` untiled on 2x models), and batched cosine-feathered
+   overlapping tiling above the probed tile threshold.
 
 ## Hardware and Estimated Runtime
 
 - **Target Hardware**: Kaggle **GPU T4 x2** (`2 x 16 GB VRAM`, FP16 Tensor Cores via
-  `torch.amp.autocast("cuda", dtype=torch.float16)`), `4` CPU cores, `~29 GB` RAM.
-- **Estimated Runtime (Part {part} of {num_shards})**: **20 to 45 minutes** per shard
+  `torch.amp.autocast("cuda", dtype=torch.float16)`), `4` CPU cores, `~31 GB` RAM.
+- **Estimated Runtime (Part {part} of {num_shards})**: **30 to 60 minutes** per shard
   (including `1.3x` margin), well inside the 12-hour session limit (`BUDGET = 10.8 h`).
-  Estimated total across all 8 shards: **2.7 to 6.0 GPU hours** against Kaggle's
+  Estimated total across all 8 shards: **4.0 to 8.0 GPU hours** against Kaggle's
   `~30 h/week` GPU quota.
 
 ## Output Layout (`/kaggle/working/`)
 
-- `upscaled-textures/assets/...` (2x upscaled PNGs preserving exact input paths)
+- `outputs.zip` (final archive containing `upscaled-textures/assets/...`, shard
+  manifest, metrics, plots, and worker logs, available in the Output tab)
 - `upscaled-textures/manifest_shard_{part:02d}.csv` (per-texture metadata and status)
 - `plots/shard_{part:02d}_eda.png`, `_benchmark.png`, `_telemetry.png`, `_showcase.png`
 - `metrics/shard_{part:02d}_benchmark.json`, `_summary.json`, `_verification.json`,
   and `_failures.json`
-- `logs/notebook.log`, `logs/worker_gpu0.log`, `logs/worker_gpu1.log`, `logs/stacks.log`
-- `outputs.zip` (final archive of shard outputs, available in the Output tab)
-
-## Required Kaggle Settings
-
-- **Accelerator**: `GPU T4 x2`
-- **Internet**: `On` (installs `spandrel==0.4.2` and downloads model weights)
-- **Input Dataset**: Attach the `extracted-textures` dataset (`manifest.csv`, `assets/`)
+- `logs/notebook.log`, `logs/shard_{part:02d}_worker_gpu0.log`, `_worker_gpu1.log`
 """
 
 
@@ -884,6 +1009,7 @@ silent, installs `spandrel==0.4.2` if missing, and asserts `GPU T4 x2`.""",
 
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 
+import collections
 import csv
 import faulthandler
 import gc
@@ -895,6 +1021,7 @@ import sys
 import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -1067,8 +1194,9 @@ assert disk_free_gb >= 12.0, f"Low free space in /kaggle/working: {disk_free_gb:
 
 Defines the deterministic shard parameters (`SHARD_INDEX = {shard_index}`,
 `NUM_SHARDS = {num_shards}`, `SHARD_TAG = "{shard_tag}"`), verified model download
-URLs and byte sizes, tiling and padding hyperparameters, and the 12-hour Kaggle
-session budget (`MARGIN = max(45 min, 10% of limit)` giving `BUDGET = 10.8 h`).""",
+URLs and byte sizes, tiling and padding hyperparameters (`TILE_SIZE = 544`,
+`NORMAL_TILE_SIZE = 288`, `PNG_COMPRESSION = 4`), and the 12-hour Kaggle session
+budget (`MARGIN = max(45 min, 10% of limit)` giving `BUDGET = 10.8 h`).""",
         f"""SEED = 42
 SHARD_INDEX = {shard_index}
 NUM_SHARDS = {num_shards}
@@ -1079,11 +1207,11 @@ MARGIN_SEC = max(45 * 60, int(0.10 * SESSION_LIMIT_SEC))
 BUDGET_SEC = SESSION_LIMIT_SEC - MARGIN_SEC
 RESERVE_POST_SEC = 15 * 60
 
-TILE_SIZE = 384
-NORMAL_TILE_SIZE = 256
+TILE_SIZE = 544
+NORMAL_TILE_SIZE = 288
 TILE_OVERLAP = 24
 SEAM_PAD = 16
-PNG_COMPRESSION = 6
+PNG_COMPRESSION = 4
 
 MODEL_REGISTRY = {{
     "game_2x": {{
@@ -1155,7 +1283,7 @@ count so every shard has identical pixel load, and verifies input PNGs on disk."
 
 
 def find_input_root(override=None) -> tuple[Path, Path | None]:
-    """Discover the attached extracted-textures dataset root and manifest.csv."""
+    """Discover the attached extracted-textures root with a shallow BFS (no assets walk)."""
     if override is not None:
         root = Path(override)
         manifest = root / "manifest.csv"
@@ -1166,14 +1294,28 @@ def find_input_root(override=None) -> tuple[Path, Path | None]:
         "/kaggle/input does not exist. Attach the extracted-textures dataset."
     )
 
-    manifest_hits = sorted(kaggle_input.rglob("manifest.csv"))
-    for mpath in manifest_hits:
-        if (mpath.parent / "assets").is_dir():
-            return mpath.parent, mpath
+    skip_dirs = {"assets", "logs", "plots", "metrics", "__pycache__"}
+    queue = collections.deque([(kaggle_input, 0)])
+    fallback_assets = []
+    while queue:
+        cur, depth = queue.popleft()
+        mpath = cur / "manifest.csv"
+        if mpath.is_file() and (cur / "assets").is_dir():
+            return cur, mpath
+        if (cur / "assets").is_dir():
+            fallback_assets.append(cur)
+        if depth >= 5:
+            continue
+        try:
+            children = sorted(p for p in cur.iterdir() if p.is_dir())
+        except OSError:
+            continue
+        for child in children:
+            if child.name not in skip_dirs and not child.name.startswith("."):
+                queue.append((child, depth + 1))
 
-    asset_dirs = sorted(p for p in kaggle_input.rglob("assets") if p.is_dir())
-    if asset_dirs:
-        return asset_dirs[0].parent, None
+    if fallback_assets:
+        return fallback_assets[0], None
 
     raise FileNotFoundError(
         "Could not locate extracted-textures/assets under /kaggle/input/. "
@@ -1232,14 +1374,24 @@ SHARD_ROWS = sorted(shard_buckets[SHARD_INDEX], key=lambda r: r["output_relpath"
 shard_in_mpix = sum(int(r["width"]) * int(r["height"]) for r in SHARD_ROWS) / 1e6
 shard_out_mpix = shard_in_mpix * 4.0
 
+def check_input_file(relpath: str) -> int:
+    p = INPUT_ROOT / relpath
+    return p.stat().st_size if p.is_file() else -1
+
+
 missing = 0
 shard_in_bytes = 0
-for row in progress(SHARD_ROWS, "Verifying shard input files"):
-    p = INPUT_ROOT / row["output_relpath"]
-    if not p.is_file():
-        missing += 1
-    else:
-        shard_in_bytes += p.stat().st_size
+relpaths = [row["output_relpath"] for row in SHARD_ROWS]
+with ThreadPoolExecutor(max_workers=8) as verify_pool:
+    for sz in progress(
+        verify_pool.map(check_input_file, relpaths, chunksize=128),
+        "Verifying shard input files",
+        total=len(relpaths),
+    ):
+        if sz < 0:
+            missing += 1
+        else:
+            shard_in_bytes += sz
 
 assert missing == 0, f"{missing} input PNGs missing under {INPUT_ROOT}"
 
@@ -1376,8 +1528,24 @@ def download_file(
     tmp = dst.with_suffix(dst.suffix + ".part")
     req = urllib.request.Request(url, headers={"User-Agent": "gta4-texture-pipeline"})
     with heartbeat(f"Downloading {dst.name}"):
-        with urllib.request.urlopen(req, timeout=180) as resp, tmp.open("wb") as out:
-            shutil.copyfileobj(resp, out, length=1024 * 1024)
+        for attempt in range(1, 4):
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+                with (
+                    urllib.request.urlopen(req, timeout=180) as resp,
+                    tmp.open("wb") as out,
+                ):
+                    shutil.copyfileobj(resp, out, length=1024 * 1024)
+                break
+            except Exception as exc:
+                if tmp.exists():
+                    tmp.unlink()
+                if attempt == 3:
+                    raise
+                wait_s = 2 * attempt
+                log(f"Download retry {attempt}/3 for {dst.name} after error: {exc}")
+                time.sleep(wait_s)
     tmp.replace(dst)
     sz = dst.stat().st_size
     assert sz >= min_bytes, f"Downloaded {dst.name} too small: {sz} bytes"
@@ -1413,8 +1581,9 @@ gc.collect()
 
 Evaluates `Bicubic`, `2xNomosUni_span_multijpg`,
 `2xPublic_realplksr_dysample_layernorm_real`, and `2xAoMR_mosr` on 8 representative
-textures from this shard, measuring round-trip `0.5x` downscale PSNR fidelity,
-Laplacian sharpness ratio, BC1 block-boundary smoothness, and FP16 throughput on T4.
+textures from this shard, plus `4x-Normal-RG0-BC1` on 4 verified tangent-space normal
+maps, measuring round-trip `0.5x` downscale PSNR fidelity, Laplacian sharpness ratio,
+BC1 block-boundary smoothness, normal unit length, and FP16 throughput on T4.
 Saves `metrics/{shard_tag}_benchmark.json` and `plots/{shard_tag}_benchmark.png`.""",
         r'''with guard("quality_benchmark"):
     bench_device = torch.device("cuda:0")
@@ -1422,7 +1591,7 @@ Saves `metrics/{shard_tag}_benchmark.json` and `plots/{shard_tag}_benchmark.png`
     bench_models = {
         k: bench_loader.load_from_file(p).train(False)
         for k, p in MODEL_PATHS.items()
-        if k in ("alpha_2x", "ui_2x", "game_2x")
+        if k in ("alpha_2x", "ui_2x", "game_2x", "normal_4x")
     }
     for m in bench_models.values():
         m.model.to(memory_format=torch.channels_last)
@@ -1434,6 +1603,10 @@ Saves `metrics/{shard_tag}_benchmark.json` and `plots/{shard_tag}_benchmark.png`
         and 128 <= int(r["height"]) <= 512
         and not NORMAL_CAND_RE.search(r["texture_name"])
     ]
+    if len(candidates) < 2:
+        candidates = [
+            r for r in SHARD_ROWS if not NORMAL_CAND_RE.search(r["texture_name"])
+        ]
     step = max(1, len(candidates) // 8)
     probe_rows = candidates[::step][:8]
 
@@ -1446,7 +1619,7 @@ Saves `metrics/{shard_tag}_benchmark.json` and `plots/{shard_tag}_benchmark.png`
         return float(np.var(cv2.Laplacian(gray, cv2.CV_32F)))
 
     def block_artifact_score(img: np.ndarray) -> float:
-        """Ratio of 4px BC1 block-edge gradients to interior gradients."""
+        """Ratio of 8px-spaced (2x-scaled 4px BC1) block-edge gradients to interior."""
         gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY).astype(np.float32)
         dx = np.abs(np.diff(gray, axis=1))
         boundary = dx[:, 7::8].mean() if dx.shape[1] >= 8 else dx.mean()
@@ -1467,7 +1640,10 @@ Saves `metrics/{shard_tag}_benchmark.json` and `plots/{shard_tag}_benchmark.png`
         t0 = time.time()
         total_mpix_bench = 0.0
         for idx, row in enumerate(probe_rows):
-            bgr = cv2.imread(str(INPUT_ROOT / row["output_relpath"]), cv2.IMREAD_COLOR)
+            img_path = INPUT_ROOT / row["output_relpath"]
+            bgr = cv2.imread(str(img_path), cv2.IMREAD_COLOR)
+            if bgr is None:
+                raise RuntimeError(f"Failed to read benchmark image {img_path}")
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             h, w = rgb.shape[:2]
             total_mpix_bench += (h * w) / 1e6
@@ -1524,32 +1700,98 @@ Saves `metrics/{shard_tag}_benchmark.json` and `plots/{shard_tag}_benchmark.png`
         }
         log(f"Benchmark {label_map[method]}: {bench_summary[label_map[method]]}")
 
+    norm_cands = [
+        r
+        for r in SHARD_ROWS
+        if 128 <= int(r["width"]) <= 256
+        and 128 <= int(r["height"]) <= 256
+        and NORMAL_CAND_RE.search(r["texture_name"])
+    ]
+    if norm_cands:
+        norm_probe = norm_cands[:: max(1, len(norm_cands) // 4)][:4]
+        norm_psnrs, norm_lens = [], []
+        t_norm = time.time()
+        norm_mpix = 0.0
+        for row in norm_probe:
+            bgr = cv2.imread(str(INPUT_ROOT / row["output_relpath"]), cv2.IMREAD_COLOR)
+            if bgr is None:
+                continue
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            h, w = rgb.shape[:2]
+            norm_mpix += (h * w) / 1e6
+            rg0 = rgb.copy()
+            rg0[:, :, 2] = 0
+            padded = cv2.copyMakeBorder(rg0, 16, 16, 16, 16, cv2.BORDER_REFLECT_101)
+            t_in = (
+                torch.from_numpy(padded)
+                .permute(2, 0, 1)
+                .unsqueeze(0)
+                .to(bench_device, dtype=torch.float32)
+                / 255.0
+            )
+            with (
+                torch.inference_mode(),
+                torch.amp.autocast("cuda", dtype=torch.float16),
+            ):
+                sr4x = bench_models["normal_4x"](
+                    t_in.to(memory_format=torch.channels_last)
+                ).float()
+            torch.cuda.synchronize(bench_device)
+            sr2x = torch.nn.functional.interpolate(
+                sr4x, scale_factor=0.5, mode="bicubic", align_corners=False, antialias=True
+            )
+            crop = sr2x[:, :, 32 : 32 + h * 2, 32 : 32 + w * 2].clamp(0.0, 1.0)[0]
+            nx = (crop[0] * 2.0 - 1.0).clamp(-1.0, 1.0)
+            ny = (crop[1] * 2.0 - 1.0).clamp(-1.0, 1.0)
+            nz = torch.sqrt(torch.clamp(1.0 - nx * nx - ny * ny, min=0.0))
+            nlen = torch.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
+            norm_lens.append(float(torch.median(nlen).cpu()))
+            nrgb = torch.stack(
+                [(nx / nlen + 1.0) * 0.5, (ny / nlen + 1.0) * 0.5, (nz / nlen + 1.0) * 0.5],
+                dim=-1,
+            )
+            sr_u8 = torch.clamp(torch.round(nrgb * 255.0), 0, 255).to(torch.uint8).cpu().numpy()
+            down = cv2.resize(sr_u8, (w, h), interpolation=cv2.INTER_AREA)
+            norm_psnrs.append(calc_psnr(rgb, down))
+        if norm_psnrs:
+            dt_n = max(1e-4, time.time() - t_norm)
+            bench_summary["4x-Normal-RG0-BC1"] = {
+                "roundtrip_psnr_db": round(float(np.mean(norm_psnrs)), 3),
+                "median_unit_length": round(float(np.median(norm_lens)), 4),
+                "single_t4_mpix_s": round(norm_mpix / dt_n, 3),
+            }
+            log(f"Benchmark 4x-Normal-RG0-BC1: {bench_summary['4x-Normal-RG0-BC1']}")
+
     bench_json = METRICS / f"{SHARD_TAG}_benchmark.json"
     bench_json.write_text(json.dumps(bench_summary, indent=2), encoding="utf-8")
 
-    fig, axes = plt.subplots(2, 4, figsize=(16, 8))
-    fig.suptitle(f"2x Model Quality Benchmark on {SHARD_TAG} Samples", fontsize=14)
-    col_names = [
-        "Bicubic 2x",
-        "2xNomosUni SPAN",
-        "2xPublic RealPLKSR-LN",
-        "2xAoMR MoSR",
-    ]
-    vis_lookup = {(idx, name): sr for idx, name, _, sr in sample_vis}
-    for r_idx in range(2):
-        for c_idx, cname in enumerate(col_names):
-            img_sr = vis_lookup[(r_idx, cname)]
-            ch, cw = img_sr.shape[:2]
-            cy, cx = ch // 2, cw // 2
-            crop = img_sr[max(0, cy - 64) : cy + 64, max(0, cx - 64) : cx + 64]
-            axes[r_idx, c_idx].imshow(crop)
-            axes[r_idx, c_idx].set_title(f"Sample {r_idx + 1}: {cname}")
-            axes[r_idx, c_idx].axis("off")
-    plt.tight_layout()
-    bench_plot = PLOTS / f"{SHARD_TAG}_benchmark.png"
-    fig.savefig(bench_plot, dpi=150)
-    plt.show()
-    plt.close(fig)
+    vis_rows = min(2, len(probe_rows))
+    if vis_rows > 0:
+        fig, axes = plt.subplots(vis_rows, 4, figsize=(16, 4 * vis_rows))
+        if vis_rows == 1:
+            axes = np.array([axes])
+        fig.suptitle(f"2x Model Quality Benchmark on {SHARD_TAG} Samples", fontsize=14)
+        col_names = [
+            "Bicubic 2x",
+            "2xNomosUni SPAN",
+            "2xPublic RealPLKSR-LN",
+            "2xAoMR MoSR",
+        ]
+        vis_lookup = {(idx, name): sr for idx, name, _, sr in sample_vis}
+        for r_idx in range(vis_rows):
+            for c_idx, cname in enumerate(col_names):
+                img_sr = vis_lookup[(r_idx, cname)]
+                ch, cw = img_sr.shape[:2]
+                cy, cx = ch // 2, cw // 2
+                crop = img_sr[max(0, cy - 64) : cy + 64, max(0, cx - 64) : cx + 64]
+                axes[r_idx, c_idx].imshow(crop)
+                axes[r_idx, c_idx].set_title(f"Sample {r_idx + 1}: {cname}")
+                axes[r_idx, c_idx].axis("off")
+        plt.tight_layout()
+        bench_plot = PLOTS / f"{SHARD_TAG}_benchmark.png"
+        fig.savefig(bench_plot, dpi=150)
+        plt.show()
+        plt.close(fig)
 
     del bench_models, bench_loader
     gc.collect()
@@ -1563,38 +1805,42 @@ Saves `metrics/{shard_tag}_benchmark.json` and `plots/{shard_tag}_benchmark.png`
         """## 7. VRAM Batch-Size Probe and Timing Budget Plan
 
 Probes the maximum safe batch size per padded resolution bucket on a single T4 GPU
-leaving ~10% VRAM headroom, then runs a short timed end-to-end probe on 64 textures
-to project the full shard duration on `T4 x2` against `BUDGET_SEC` (`10.8 h`).""",
+leaving ~15% VRAM headroom for multi-model weights and allocator growth (including
+`544x544` untiled `512x512` textures and `normal_4x` buckets), then runs a
+stratified 64-texture batched timing pilot to project full `T4 x2` shard duration
+against `BUDGET_SEC` (`10.8 h`).""",
         r'''def probe_max_batch(
     model_desc,
     h: int,
     w: int,
     candidates: list[int],
     device: torch.device,
+    fallback: int = 1,
 ) -> int:
-    """Find largest safe batch size with ~10% VRAM headroom."""
-    best = 1
+    """Find largest safe batch size leaving ~15% VRAM headroom."""
+    best = fallback
     total_vram = torch.cuda.get_device_properties(device).total_memory
     for bs in candidates:
         try:
             torch.cuda.reset_peak_memory_stats(device)
-            x = torch.rand((bs, 3, h, w), dtype=torch.float32, device=device).to(
-                memory_format=torch.channels_last
-            )
             with (
                 torch.inference_mode(),
                 torch.amp.autocast("cuda", dtype=torch.float16),
             ):
-                _ = model_desc(x)
+                x = torch.rand((bs, 3, h, w), dtype=torch.float32, device=device).to(
+                    memory_format=torch.channels_last
+                )
+                out = model_desc(x)
             torch.cuda.synchronize(device)
             peak = torch.cuda.max_memory_allocated(device)
-            del x, _
+            del x, out
             torch.cuda.empty_cache()
-            if peak <= total_vram * 0.88:
+            if peak <= total_vram * 0.85:
                 best = bs
             else:
                 break
         except torch.cuda.OutOfMemoryError:
+            gc.collect()
             torch.cuda.empty_cache()
             break
     return best
@@ -1602,70 +1848,198 @@ to project the full shard duration on `T4 x2` against `BUDGET_SEC` (`10.8 h`).""
 
 with heartbeat("Probing safe batch sizes and timing pilot"):
     probe_dev = torch.device("cuda:0")
-    probe_model = (
-        spandrel.ModelLoader(device=probe_dev)
-        .load_from_file(MODEL_PATHS["game_2x"])
-        .train(False)
-    )
-    probe_model.model.to(memory_format=torch.channels_last)
+    probe_loader = spandrel.ModelLoader(device=probe_dev)
+    probe_game = probe_loader.load_from_file(MODEL_PATHS["game_2x"]).train(False)
+    probe_game.model.to(memory_format=torch.channels_last)
 
     BATCH_MAP = {
-        "96": probe_max_batch(probe_model, 96, 96, [1, 2, 4, 8, 16, 24, 32], probe_dev),
-        "160": probe_max_batch(probe_model, 160, 160, [1, 2, 4, 8, 16, 24], probe_dev),
-        "288": probe_max_batch(probe_model, 288, 288, [1, 2, 4, 8, 12], probe_dev),
-        "352": probe_max_batch(probe_model, 352, 352, [1, 2, 4, 6], probe_dev),
+        "96": probe_max_batch(
+            probe_game, 96, 96, [1, 2, 4, 8, 16, 24, 32, 48, 64], probe_dev
+        ),
+        "160": probe_max_batch(
+            probe_game, 160, 160, [1, 2, 4, 8, 16, 24, 32, 48], probe_dev
+        ),
+        "288": probe_max_batch(
+            probe_game, 288, 288, [1, 2, 4, 8, 12, 16, 24], probe_dev
+        ),
+        "352": probe_max_batch(probe_game, 352, 352, [1, 2, 4, 8, 12], probe_dev),
+        "544": probe_max_batch(
+            probe_game, 544, 544, [1, 2, 4, 6], probe_dev, fallback=0
+        ),
     }
-    log(f"Probed safe batch sizes per padded bucket on T4: {BATCH_MAP}")
 
-    pilot_rows = [
-        r for r in SHARD_ROWS if int(r["width"]) <= 512 and int(r["height"]) <= 512
-    ][:64]
+    probe_ui = probe_loader.load_from_file(MODEL_PATHS["ui_2x"]).train(False)
+    probe_ui.model.to(memory_format=torch.channels_last)
+    ui_544_ok = probe_max_batch(probe_ui, 544, 544, [1], probe_dev, fallback=0) >= 1
+    del probe_ui
+    gc.collect()
+    torch.cuda.empty_cache()
+
+    if BATCH_MAP["544"] == 0 or not ui_544_ok:
+        TILE_SIZE = 384
+        BATCH_MAP["544"] = 1
+        log("544x544 untiled exceeded VRAM headroom, falling back to TILE_SIZE=384")
+    else:
+        TILE_SIZE = 544
+
+    probe_norm = probe_loader.load_from_file(MODEL_PATHS["normal_4x"]).train(False)
+    probe_norm.model.to(memory_format=torch.channels_last)
+    BATCH_MAP["n96"] = probe_max_batch(
+        probe_norm, 96, 96, [1, 2, 4, 8, 12, 16], probe_dev
+    )
+    BATCH_MAP["n160"] = probe_max_batch(
+        probe_norm, 160, 160, [1, 2, 4, 6, 8], probe_dev
+    )
+    BATCH_MAP["n288"] = probe_max_batch(
+        probe_norm, 288, 288, [1, 2, 4], probe_dev, fallback=0
+    )
+    if BATCH_MAP["n288"] == 0:
+        NORMAL_TILE_SIZE = 256
+        BATCH_MAP["n288"] = 1
+        log("288x288 normal_4x exceeded VRAM headroom, using NORMAL_TILE_SIZE=256")
+    else:
+        NORMAL_TILE_SIZE = 288
+
+    log(
+        f"Probed safe batch sizes on T4: {BATCH_MAP}, "
+        f"TILE_SIZE={TILE_SIZE}, NORMAL_TILE_SIZE={NORMAL_TILE_SIZE}"
+    )
+
+    # Stratified 64-texture batched pilot matching shard normal/resolution mix
+    norm_pool = [
+        r
+        for r in SHARD_ROWS
+        if NORMAL_CAND_RE.search(r["texture_name"])
+        and int(r["width"]) <= 512
+        and int(r["height"]) <= 512
+    ]
+    color_pool = [
+        r
+        for r in SHARD_ROWS
+        if not NORMAL_CAND_RE.search(r["texture_name"])
+        and int(r["width"]) <= 512
+        and int(r["height"]) <= 512
+    ]
+    n_target = min(len(norm_pool), max(1, round(64 * len(norm_pool) / max(1, len(SHARD_ROWS)))))
+    c_target = min(len(color_pool), 64 - n_target)
+    pilot_rows = (
+        norm_pool[:: max(1, len(norm_pool) // max(1, n_target))][:n_target]
+        + color_pool[:: max(1, len(color_pool) // max(1, c_target))][:c_target]
+    )
+
+    pilot_buckets = collections.defaultdict(list)
+    for r in pilot_rows:
+        is_n = NORMAL_CAND_RE.search(r["texture_name"]) is not None
+        pilot_buckets[(is_n, int(r["height"]), int(r["width"]))].append(r)
+
     pilot_mpix = 0.0
     t_pilot = time.time()
-    for row in pilot_rows:
-        bgr = cv2.imread(
-            str(INPUT_ROOT / row["output_relpath"]),
-            cv2.IMREAD_UNCHANGED,
-        )
-        if bgr.ndim == 3:
-            rgb = cv2.cvtColor(bgr[:, :, :3], cv2.COLOR_BGR2RGB)
+    for (is_n, h, w), grp in pilot_buckets.items():
+        mx = max(h, w) + 2 * SEAM_PAD
+        if is_n:
+            bs = (
+                BATCH_MAP["n96"]
+                if mx <= 96
+                else (BATCH_MAP["n160"] if mx <= 160 else (BATCH_MAP["n288"] if mx <= 288 else 1))
+            )
+            mdl = probe_norm
+            tsize = NORMAL_TILE_SIZE
         else:
-            rgb = cv2.cvtColor(bgr, cv2.COLOR_GRAY2RGB)
-        h, w = rgb.shape[:2]
-        pilot_mpix += (h * w) / 1e6
-        padded = cv2.copyMakeBorder(
-            rgb,
-            SEAM_PAD,
-            SEAM_PAD,
-            SEAM_PAD,
-            SEAM_PAD,
-            cv2.BORDER_REFLECT_101,
-        )
-        t_in = (
-            torch.from_numpy(padded)
-            .permute(2, 0, 1)
-            .unsqueeze(0)
-            .to(probe_dev, dtype=torch.float32)
-            / 255.0
-        )
-        with (
-            torch.inference_mode(),
-            torch.amp.autocast("cuda", dtype=torch.float16),
-        ):
-            pred = probe_model(t_in.to(memory_format=torch.channels_last)).float()
-        hwc = pred[0].permute(1, 2, 0) * 255.0
-        sr = torch.clamp(torch.round(hwc), 0, 255).to(torch.uint8).cpu().numpy()
-        cv2.imencode(".png", sr, [cv2.IMWRITE_PNG_COMPRESSION, PNG_COMPRESSION])
+            bs = (
+                BATCH_MAP["96"]
+                if mx <= 96
+                else (
+                    BATCH_MAP["160"]
+                    if mx <= 160
+                    else (
+                        BATCH_MAP["288"]
+                        if mx <= 288
+                        else (
+                            BATCH_MAP["352"]
+                            if mx <= 352
+                            else (BATCH_MAP["544"] if mx <= 544 else 1)
+                        )
+                    )
+                )
+            )
+            mdl = probe_game
+            tsize = TILE_SIZE
+        bs = max(1, bs)
+        for i in range(0, len(grp), bs):
+            sub = grp[i : i + bs]
+            padded_list = []
+            for row in sub:
+                bgr = cv2.imread(
+                    str(INPUT_ROOT / row["output_relpath"]),
+                    cv2.IMREAD_UNCHANGED,
+                )
+                if bgr is None:
+                    continue
+                rgb = (
+                    cv2.cvtColor(bgr[:, :, :3], cv2.COLOR_BGR2RGB)
+                    if bgr.ndim == 3
+                    else cv2.cvtColor(bgr, cv2.COLOR_GRAY2RGB)
+                )
+                pilot_mpix += (rgb.shape[0] * rgb.shape[1]) / 1e6
+                padded_list.append(
+                    cv2.copyMakeBorder(
+                        rgb, SEAM_PAD, SEAM_PAD, SEAM_PAD, SEAM_PAD, cv2.BORDER_REFLECT_101
+                    )
+                )
+            if max(h, w) + 2 * SEAM_PAD <= tsize:
+                batch_t = (
+                    torch.from_numpy(np.stack(padded_list, axis=0))
+                    .permute(0, 3, 1, 2)
+                    .to(probe_dev, dtype=torch.float32)
+                    / 255.0
+                )
+                with (
+                    torch.inference_mode(),
+                    torch.amp.autocast("cuda", dtype=torch.float16),
+                ):
+                    preds = mdl(batch_t.to(memory_format=torch.channels_last)).float()
+                out_u8 = (
+                    torch.clamp(torch.round(preds.permute(0, 2, 3, 1) * 255.0), 0, 255)
+                    .to(torch.uint8)
+                    .cpu()
+                    .numpy()
+                )
+                for arr in out_u8:
+                    cv2.imencode(".png", arr, [cv2.IMWRITE_PNG_COMPRESSION, PNG_COMPRESSION])
+            else:
+                for p_arr in padded_list:
+                    t_one = (
+                        torch.from_numpy(p_arr)
+                        .permute(2, 0, 1)
+                        .unsqueeze(0)
+                        .to(probe_dev, dtype=torch.float32)
+                        / 255.0
+                    )
+                    with (
+                        torch.inference_mode(),
+                        torch.amp.autocast("cuda", dtype=torch.float16),
+                    ):
+                        pred = mdl(t_one.to(memory_format=torch.channels_last)).float()
+                    sr = (
+                        torch.clamp(
+                            torch.round(pred[0].permute(1, 2, 0) * 255.0), 0, 255
+                        )
+                        .to(torch.uint8)
+                        .cpu()
+                        .numpy()
+                    )
+                    cv2.imencode(".png", sr, [cv2.IMWRITE_PNG_COMPRESSION, PNG_COMPRESSION])
+
     torch.cuda.synchronize(probe_dev)
     pilot_sec = max(1e-3, time.time() - t_pilot)
     single_gpu_rate = pilot_mpix / pilot_sec
     dual_gpu_est_rate = single_gpu_rate * 1.75
-    est_shard_sec = (shard_in_mpix / max(0.1, dual_gpu_est_rate)) * 1.3
+    est_shard_sec = (shard_in_mpix / max(0.05, dual_gpu_est_rate)) * 1.3
     elapsed_now = time.time() - RUN_START
     rem_min = (BUDGET_SEC - elapsed_now - RESERVE_POST_SEC) / 60
     log(
-        f"Pilot (batch=1 unbatched): {pilot_mpix:.2f} MPix in {pilot_sec:.2f} s "
-        f"({single_gpu_rate:.2f} MPix/s on 1 GPU). "
+        f"Stratified batched pilot ({len(pilot_rows)} textures): {pilot_mpix:.2f} MPix "
+        f"in {pilot_sec:.2f} s ({single_gpu_rate:.2f} MPix/s on 1 GPU). "
         f"Conservative T4 x2 projection (1.3x margin): {est_shard_sec / 60:.1f} min "
         f"vs {rem_min:.1f} min remaining budget."
     )
@@ -1673,7 +2047,7 @@ with heartbeat("Probing safe batch sizes and timing pilot"):
         f"Projected duration {est_shard_sec / 60:.1f} min exceeds session budget."
     )
 
-    del probe_model
+    del probe_game, probe_norm, probe_loader
     gc.collect()
     torch.cuda.empty_cache()
 ''',
@@ -1699,20 +2073,32 @@ launches one isolated worker process per T4 (`CUDA_VISIBLE_DEVICES=0` and `1`), 
 new log lines in binary mode, logs a combined status line at least every 2 minutes,
 checks `process.poll()` for fail-fast termination, guards against worker stalls and
 session time limits, and merges the completed worker manifests.""",
-        r"""sorted_shard = sorted(
+        r"""def estimate_gpu_cost(row: dict[str, str]) -> float:
+    px = float(int(row["width"]) * int(row["height"]))
+    if NORMAL_CAND_RE.search(row["texture_name"]):
+        return px * 4.5
+    if row["pixel_format"].upper() in ("BC2", "BC3"):
+        return px * 1.35
+    return px
+
+
+sorted_shard = sorted(
     SHARD_ROWS,
-    key=lambda r: (-(int(r["width"]) * int(r["height"])), r["output_relpath"]),
+    key=lambda r: (-estimate_gpu_cost(r), r["output_relpath"]),
 )
+gpu_costs = [0.0, 0.0]
 gpu_loads = [0, 0]
 gpu_rows = [[], []]
 for row in sorted_shard:
     px = int(row["width"]) * int(row["height"])
-    target = 0 if gpu_loads[0] <= gpu_loads[1] else 1
+    cost = estimate_gpu_cost(row)
+    target = 0 if gpu_costs[0] <= gpu_costs[1] else 1
+    gpu_costs[target] += cost
     gpu_loads[target] += px
     gpu_rows[target].append(row)
 
 worker_specs = []
-io_per_worker = max(1, (os.cpu_count() or 4) // 2)
+io_per_worker = max(2, (os.cpu_count() or 4) // 2)
 for g_idx in range(2):
     m_path = METRICS / f"{SHARD_TAG}_gpu{g_idx}_input.csv"
     with m_path.open("w", encoding="utf-8", newline="") as handle:
@@ -1726,6 +2112,7 @@ for g_idx in range(2):
             "manifest": m_path,
             "results": METRICS / f"{SHARD_TAG}_gpu{g_idx}_results.csv",
             "log": LOGS / f"{SHARD_TAG}_worker_gpu{g_idx}.log",
+            "proc_log_path": LOGS / f"{SHARD_TAG}_worker_gpu{g_idx}_stdio.log",
             "status": LOGS / f"{SHARD_TAG}_status_gpu{g_idx}.json",
             "offset": 0,
             "partial": b"",
@@ -1733,8 +2120,8 @@ for g_idx in range(2):
         }
     )
     log(
-        f"Assigned {len(gpu_rows[g_idx])} textures ({gpu_loads[g_idx] / 1e6:.1f} MPix) "
-        f"to gpu{g_idx}"
+        f"Assigned {len(gpu_rows[g_idx])} textures ({gpu_loads[g_idx] / 1e6:.1f} MPix, "
+        f"weighted={gpu_costs[g_idx] / 1e6:.1f}) to gpu{g_idx}"
     )
 
 procs = []
@@ -1778,8 +2165,7 @@ for spec in worker_specs:
         "--gpu-label",
         spec["label"],
     ]
-    proc_log_path = LOGS / f"{SHARD_TAG}_worker_gpu{spec['idx']}_stdio.log"
-    proc_log = proc_log_path.open("wb")
+    proc_log = spec["proc_log_path"].open("wb")
     spec["proc_log"] = proc_log
     proc = subprocess.Popen(cmd, env=env, stdout=proc_log, stderr=subprocess.STDOUT)
     spec["proc"] = proc
@@ -1840,14 +2226,16 @@ try:
                 if now - spec["last_activity"] >= STALL_WINDOW_SEC:
                     log(
                         f"WARNING {spec['label']} log unchanged for {idle_min:.1f} min."
-                        f" Tail:\n{tail_lines(spec['log'])}"
+                        f" Worker tail:\n{tail_lines(spec['log'])}\n"
+                        f"Stdio tail:\n{tail_lines(spec['proc_log_path'])}"
                     )
                     spec["last_activity"] = now
             elif rc != 0:
                 terminate_all()
                 raise RuntimeError(
                     f"Worker {spec['label']} exited with code {rc}. "
-                    f"Last 40 lines:\n{tail_lines(spec['log'])}"
+                    f"Worker log tail:\n{tail_lines(spec['log'])}\n"
+                    f"Stdio tail:\n{tail_lines(spec['proc_log_path'])}"
                 )
 
         if all_done:
@@ -1990,6 +2378,14 @@ with guard("verification_and_plots"):
         f"Header audit: {passed_cnt}/{len(audit_results)} passed, "
         f"{len(bad_audit)} failed"
     )
+    if bad_audit:
+        FAILURES.append(
+            {
+                "stage": "header_audit",
+                "error": f"{len(bad_audit)} output PNGs failed header audit",
+                "samples": bad_audit[:20],
+            }
+        )
 
     norm_sample = [r for r in ok_rows if r["is_normal"] == "1"][:50]
     norm_lens = []
@@ -2090,17 +2486,25 @@ with guard("verification_and_plots"):
             f"Before (1x Bicubic) vs After (2x AI) Showcase ({SHARD_TAG})",
             fontsize=14,
         )
+        def to_rgb_preview(path: Path) -> np.ndarray:
+            arr = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+            if arr is None:
+                return np.zeros((64, 64, 3), dtype=np.uint8)
+            if arr.ndim == 2:
+                return cv2.cvtColor(arr, cv2.COLOR_GRAY2RGB)
+            if arr.shape[2] == 3:
+                return cv2.cvtColor(arr, cv2.COLOR_BGR2RGB)
+            rgba = cv2.cvtColor(arr, cv2.COLOR_BGRA2RGBA).astype(np.float32)
+            a = rgba[:, :, 3:4] / 255.0
+            yy, xx = np.indices((rgba.shape[0], rgba.shape[1]))
+            checker = np.where(((yy // 16 + xx // 16) % 2) == 0, 200.0, 145.0)
+            bg = np.repeat(checker[:, :, None], 3, axis=2)
+            comp = rgba[:, :, :3] * a + bg * (1.0 - a)
+            return np.clip(np.round(comp), 0, 255).astype(np.uint8)
+
         for r_i, (label, row) in enumerate(showcase_picks):
-            in_bgr = cv2.imread(
-                str(INPUT_ROOT / row["output_relpath"]),
-                cv2.IMREAD_COLOR,
-            )
-            out_bgr = cv2.imread(
-                str(OUT_ROOT / row["output_relpath"]),
-                cv2.IMREAD_COLOR,
-            )
-            in_img = cv2.cvtColor(in_bgr, cv2.COLOR_BGR2RGB)
-            out_img = cv2.cvtColor(out_bgr, cv2.COLOR_BGR2RGB)
+            in_img = to_rgb_preview(INPUT_ROOT / row["output_relpath"])
+            out_img = to_rgb_preview(OUT_ROOT / row["output_relpath"])
             oh, ow = out_img.shape[:2]
             in_up = cv2.resize(in_img, (ow, oh), interpolation=cv2.INTER_CUBIC)
             cy, cx = oh // 2, ow // 2
@@ -2127,11 +2531,14 @@ with guard("verification_and_plots"):
     add_pair(
         """## 11. Final Output Archive and Download
 
-Packages all outputs in `/kaggle/working/` (upscaled 2x textures, shard manifest,
-metrics, plots, and worker logs) into `/kaggle/working/outputs.zip` using `ZIP_STORED`
-for already-compressed PNGs to save CPU time, checks free disk headroom, and displays a
-`FileLink` download button. After a saved Kaggle run (`Save & Run All`), `outputs.zip`
-also appears in the notebook's **Output** tab.""",
+Deletes temporary weights and worker scripts (`weights/`, `src/`), writes any guarded
+stage errors, and packages all shard outputs into `/kaggle/working/outputs.zip` using
+`ZIP_STORED` for PNGs. Each raw file under `upscaled-textures/assets/` is unlinked
+immediately after being flushed to the zip so `/kaggle/working/` never doubles disk
+usage past Kaggle's `~20.9 GB` limit and keeps fewer than 30 files in the Output tab
+(well below Kaggle's 500-file display/download limit). Lightweight `plots/`, `metrics/`,
+`logs/`, and `manifest_shard_XX.csv` stay in `/kaggle/working/` for quick inspection,
+and `outputs.zip` appears in the notebook's **Output** tab after `Save & Run All`.""",
         r"""import zipfile
 from IPython.display import FileLink, display
 
@@ -2140,7 +2547,12 @@ from IPython.display import FileLink, display
     encoding="utf-8",
 )
 
+for cleanup_dir in (WEIGHTS, SRC_DIR):
+    if cleanup_dir.exists():
+        shutil.rmtree(cleanup_dir, ignore_errors=True)
+
 ZIP_PATH = WORK / "outputs.zip"
+ASSETS_DIR = OUT_ROOT / "assets"
 EXCLUDE_PARTS = {
     "__pycache__",
     ".cache",
@@ -2164,45 +2576,104 @@ STORED_SUFFIXES = {
     ".npz",
 }
 
-files = [
+all_files = [
     path
     for path in WORK.rglob("*")
     if path.is_file()
     and path != ZIP_PATH
+    and not path.name.endswith(".zip.tmp")
     and not EXCLUDE_PARTS.intersection(path.relative_to(WORK).parts)
 ]
-total_bytes = sum(path.stat().st_size for path in files)
-free_bytes = shutil.disk_usage(WORK).free
-log(
-    f"Preparing {ZIP_PATH.name}: {len(files)} files "
-    f"({total_bytes / 1e9:.2f} GB), free={free_bytes / 1e9:.2f} GB"
-)
-
-assert free_bytes > total_bytes * 1.05, (
-    f"Not enough disk space in /kaggle/working to zip {total_bytes / 1e9:.2f} GB "
-    f"with {free_bytes / 1e9:.2f} GB free."
-)
-
-with zipfile.ZipFile(ZIP_PATH, "w", allowZip64=True) as archive:
-    for path in progress(files, "Zipping outputs"):
-        method = (
-            zipfile.ZIP_STORED
-            if path.suffix.lower() in STORED_SUFFIXES
-            else zipfile.ZIP_DEFLATED
-        )
-        archive.write(path, path.relative_to(WORK), compress_type=method)
-
-zip_gb = ZIP_PATH.stat().st_size / 1e9
-log(
-    f"Zipped {len(files)} files ({total_bytes / 1e9:.2f} GB) "
-    f"into {ZIP_PATH} ({zip_gb:.2f} GB)"
-)
-if FAILURES:
+existing_assets = [p for p in all_files if ASSETS_DIR in p.parents]
+if ZIP_PATH.exists() and not existing_assets:
+    zip_gb = ZIP_PATH.stat().st_size / 1e9
     log(
-        f"WARNING: {len(FAILURES)} guarded stage failure(s) recorded in "
-        f"metrics/{SHARD_TAG}_failures.json"
+        f"Existing {ZIP_PATH.name} ({zip_gb:.2f} GB) already finalized and "
+        "upscaled-textures/assets/ cleaned, skipping re-archive."
     )
-display(FileLink(os.path.relpath(ZIP_PATH)))
+    display(FileLink(os.path.relpath(ZIP_PATH)))
+else:
+    asset_set = set(existing_assets)
+    meta_files = [p for p in all_files if p not in asset_set]
+
+    total_bytes = sum(path.stat().st_size for path in all_files)
+    meta_bytes = sum(path.stat().st_size for path in meta_files)
+    max_asset_bytes = max(
+        (path.stat().st_size for path in existing_assets), default=0
+    )
+    free_bytes = shutil.disk_usage(WORK).free
+    min_needed_bytes = meta_bytes + max_asset_bytes * 32 + 512 * 1024 * 1024
+    log(
+        f"Preparing {ZIP_PATH.name}: {len(all_files)} files "
+        f"({total_bytes / 1e9:.2f} GB), free={free_bytes / 1e9:.2f} GB "
+        f"(streaming move mode for {len(existing_assets)} asset PNGs)"
+    )
+
+    assert free_bytes > min_needed_bytes, (
+        f"Insufficient disk headroom in /kaggle/working: free={free_bytes / 1e9:.2f} GB, "
+        f"need>{min_needed_bytes / 1e9:.2f} GB."
+    )
+
+    zip_tmp = ZIP_PATH.with_suffix(".zip.tmp")
+    if zip_tmp.exists():
+        zip_tmp.unlink()
+
+    pending_unlink: list[Path] = []
+    with zipfile.ZipFile(zip_tmp, "w", allowZip64=True) as archive:
+        for path in meta_files:
+            method = (
+                zipfile.ZIP_STORED
+                if path.suffix.lower() in STORED_SUFFIXES
+                else zipfile.ZIP_DEFLATED
+            )
+            archive.write(path, path.relative_to(WORK), compress_type=method)
+
+        for path in progress(existing_assets, "Archiving and cleaning upscaled PNGs"):
+            method = (
+                zipfile.ZIP_STORED
+                if path.suffix.lower() in STORED_SUFFIXES
+                else zipfile.ZIP_DEFLATED
+            )
+            archive.write(path, path.relative_to(WORK), compress_type=method)
+            pending_unlink.append(path)
+            if len(pending_unlink) >= 32:
+                if archive.fp is not None:
+                    archive.fp.flush()
+                for rm_path in pending_unlink:
+                    rm_path.unlink()
+                pending_unlink.clear()
+
+        if pending_unlink:
+            if archive.fp is not None:
+                archive.fp.flush()
+            for rm_path in pending_unlink:
+                rm_path.unlink()
+            pending_unlink.clear()
+
+    if ASSETS_DIR.exists():
+        shutil.rmtree(ASSETS_DIR, ignore_errors=True)
+
+    with zipfile.ZipFile(zip_tmp, "r") as check_zf:
+        entry_count = len(check_zf.infolist())
+    assert entry_count == len(all_files), (
+        f"Zip entry count mismatch: expected {len(all_files)}, got {entry_count}"
+    )
+
+    zip_tmp.replace(ZIP_PATH)
+    zip_gb = ZIP_PATH.stat().st_size / 1e9
+    free_after_gb = shutil.disk_usage(WORK).free / 1e9
+    remaining_files = sum(1 for p in WORK.rglob("*") if p.is_file())
+    log(
+        f"Archived {entry_count} files ({total_bytes / 1e9:.2f} GB) into "
+        f"{ZIP_PATH} ({zip_gb:.2f} GB), free={free_after_gb:.2f} GB, "
+        f"Output files={remaining_files}"
+    )
+    if FAILURES:
+        log(
+            f"WARNING: {len(FAILURES)} guarded stage failure(s) recorded in "
+            f"metrics/{SHARD_TAG}_failures.json"
+        )
+    display(FileLink(os.path.relpath(ZIP_PATH)))
 """,
     )
 
