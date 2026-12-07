@@ -118,6 +118,7 @@ def list_archive_containers(
             "-r",
             archive_vpath,
         ],
+        check=False,
         capture_output=True,
         text=True,
     )
@@ -183,6 +184,7 @@ def export_wtd_via_stage(
             "--as",
             "png",
         ],
+        check=False,
         capture_output=True,
         text=True,
     )
@@ -202,6 +204,7 @@ def export_wtd_via_stage(
             "--as",
             "dds",
         ],
+        check=False,
         capture_output=True,
         text=True,
     )
@@ -266,6 +269,7 @@ def export_archived_container(
             str(out_dir),
             "--png",
         ],
+        check=False,
         capture_output=True,
         text=True,
     )
@@ -273,47 +277,47 @@ def export_archived_container(
     source_kind = f"archived_{Path(container_vpath).suffix.lower().lstrip('.')}"
     combined = f"{res.stdout}\n{res.stderr}"
 
-    if "unsafe texture name" in combined or "unsafe name" in combined:
-        if container_vpath.lower().endswith(".wtd"):
-            stage_dir = tmp_root / f"arch_san_{worker_idx}"
-            raw_stage = stage_dir / "raw"
-            if stage_dir.exists():
-                shutil.rmtree(stage_dir)
-            raw_stage.mkdir(parents=True, exist_ok=True)
-            ext_res = subprocess.run(
-                [
-                    str(openrage_exe),
-                    "--game",
-                    str(game_dir),
-                    "extract",
+    if (
+        "unsafe texture name" in combined or "unsafe name" in combined
+    ) and container_vpath.lower().endswith(".wtd"):
+        stage_dir = tmp_root / f"arch_san_{worker_idx}"
+        raw_stage = stage_dir / "raw"
+        if stage_dir.exists():
+            shutil.rmtree(stage_dir)
+        raw_stage.mkdir(parents=True, exist_ok=True)
+        ext_res = subprocess.run(
+            [
+                str(openrage_exe),
+                "--game",
+                str(game_dir),
+                "extract",
+                container_vpath,
+                "-o",
+                str(raw_stage),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        raw_files = list(raw_stage.rglob("*.wtd")) if ext_res.returncode == 0 else []
+        if raw_files:
+            sanitized = sanitize_rsc5_wtd(raw_files[0].read_bytes())
+            if sanitized is not None:
+                san_path = stage_dir / Path(container_vpath).name
+                san_path.write_bytes(sanitized)
+                recs, warns, err = export_wtd_via_stage(
+                    openrage_exe,
+                    game_dir,
+                    assets_dir,
+                    stage_dir / "work",
+                    str(san_path),
                     container_vpath,
-                    "-o",
-                    str(raw_stage),
-                ],
-                capture_output=True,
-                text=True,
-            )
-            raw_files = (
-                list(raw_stage.rglob("*.wtd")) if ext_res.returncode == 0 else []
-            )
-            if raw_files:
-                sanitized = sanitize_rsc5_wtd(raw_files[0].read_bytes())
-                if sanitized is not None:
-                    san_path = stage_dir / Path(container_vpath).name
-                    san_path.write_bytes(sanitized)
-                    recs, warns, err = export_wtd_via_stage(
-                        openrage_exe,
-                        game_dir,
-                        assets_dir,
-                        stage_dir / "work",
-                        str(san_path),
-                        container_vpath,
-                        source_kind,
-                    )
-                    shutil.rmtree(stage_dir, ignore_errors=True)
-                    if not err:
-                        return (recs, warns, None)
-            shutil.rmtree(stage_dir, ignore_errors=True)
+                    source_kind,
+                )
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                if not err:
+                    return (recs, warns, None)
+        shutil.rmtree(stage_dir, ignore_errors=True)
 
     if res.returncode != 0:
         err_text = (res.stderr or res.stdout).strip()
@@ -512,6 +516,7 @@ def main() -> int:
     print("Ensuring OpenRAGE archive keys are initialized.")
     key_res = subprocess.run(
         [str(openrage_exe), "--game", str(game_dir), "keys"],
+        check=False,
         capture_output=True,
         text=True,
     )
