@@ -3,9 +3,10 @@
 .cache/
 .agent-local/
 
-# Extracted and upscaled texture bulk assets
+# Extracted, upscaled, and DDS-converted texture bulk assets
 extracted-textures/
 upscaled-textures/
+dds-textures/
 notebooks/*/
 *.zip
 
