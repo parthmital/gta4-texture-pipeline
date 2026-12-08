@@ -1,0 +1,25 @@
+{
+  "game_dir": "D:\\Games\\Grand Theft Auto IV",
+  "archives_scanned": 309,
+  "loose_wtd_scanned": 214,
+  "archived_wtd_scanned": 6452,
+  "archived_wdr_scanned": 22903,
+  "containers_with_textures": 15335,
+  "total_textures_extracted": 139451,
+  "textures_by_source_kind": {
+    "archived_wtd": 70909,
+    "archived_wdr": 65845,
+    "loose_wtd": 2697
+  },
+  "textures_by_pixel_format": {
+    "BC1": 127181,
+    "BC3": 12036,
+    "B8G8R8A8": 18,
+    "BC2": 65,
+    "BGRA": 149,
+    "L8": 2
+  },
+  "error_count": 0,
+  "warning_count": 0,
+  "elapsed_seconds": 6.15
+}

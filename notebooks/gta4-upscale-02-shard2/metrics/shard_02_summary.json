@@ -1,0 +1,18 @@
+{
+  "shard_index": 1,
+  "num_shards": 8,
+  "shard_tag": "shard_02",
+  "total_textures": 17430,
+  "ok_textures": 17430,
+  "error_textures": 0,
+  "input_mpix": 1825.34,
+  "output_mpix": 7301.35,
+  "input_gb": 2.215,
+  "output_gb": 11.052,
+  "elapsed_minutes": 41.92,
+  "combined_throughput_mpix_s": 0.726,
+  "gpu0_textures": 9057,
+  "gpu1_textures": 8373,
+  "gpu0_mpix": 960.1,
+  "gpu1_mpix": 865.24
+}

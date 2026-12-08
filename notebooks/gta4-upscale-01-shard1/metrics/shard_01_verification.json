@@ -1,0 +1,15 @@
+{
+  "headers_checked": 17432,
+  "headers_passed": 17432,
+  "headers_failed": 0,
+  "normal_rgb_checked": 50,
+  "normal_median_unit_length": 1.0004,
+  "normal_dxt5_nm_checked": 15,
+  "normal_dxt5_nm_ok": 15,
+  "normal_rg0_alpha_checked": 0,
+  "normal_rg0_alpha_ok": 0,
+  "ui_debug_checked": 19,
+  "ui_debug_min_psnr_db": 31.18,
+  "alpha_sample_checked": 50,
+  "alpha_4channel_preserved": 50
+}

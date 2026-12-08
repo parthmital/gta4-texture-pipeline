@@ -1,0 +1,18 @@
+{
+  "total_manifest_entries": 139451,
+  "missing_upscaled_pngs": 0,
+  "already_converted_skipped": 0,
+  "newly_converted": 139451,
+  "error_count": 0,
+  "total_dds_bytes": 40855289400,
+  "total_dds_gb": 40.855,
+  "textures_by_pixel_format": {
+    "BC1": 127181,
+    "BC3": 12036,
+    "B8G8R8A8": 18,
+    "BC2": 65,
+    "BGRA": 149,
+    "L8": 2
+  },
+  "elapsed_seconds": 3110.43
+}

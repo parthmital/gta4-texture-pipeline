@@ -1,0 +1,36 @@
+{
+  "Bicubic 2x": {
+    "roundtrip_psnr_db": 49.351,
+    "laplacian_sharp_ratio": 0.111,
+    "block_ratio": 1.158,
+    "single_t4_mpix_s": 1.253
+  },
+  "2xNomosUni SPAN": {
+    "roundtrip_psnr_db": 35.348,
+    "laplacian_sharp_ratio": 0.314,
+    "block_ratio": 1.058,
+    "single_t4_mpix_s": 2.114
+  },
+  "2xPublic RealPLKSR-LN (FP32)": {
+    "roundtrip_psnr_db": 38.735,
+    "laplacian_sharp_ratio": 1.01,
+    "block_ratio": 1.014,
+    "single_t4_mpix_s": 0.111
+  },
+  "2xAoMR MoSR": {
+    "roundtrip_psnr_db": 42.02,
+    "laplacian_sharp_ratio": 1.282,
+    "block_ratio": 1.016,
+    "single_t4_mpix_s": 0.556
+  },
+  "Alpha Mask Ablation": {
+    "span_psnr_db": 37.467,
+    "mosr_psnr_db": 44.439,
+    "samples": 4
+  },
+  "4x-Normal-RG0-BC1": {
+    "roundtrip_psnr_db": 31.292,
+    "median_unit_length": 1.0,
+    "single_t4_mpix_s": 0.09
+  }
+}

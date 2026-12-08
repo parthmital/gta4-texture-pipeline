@@ -1,0 +1,42 @@
+[12:20:41] gpu1 starting on Tesla T4, chunks=929, shard_total=17431, io_threads=3
+[12:20:42] gpu1 loaded 4 models into VRAM
+[12:21:49] gpu1 progress: 256 textures, 16.8 in_mpix (0.25 MPix/s), out=0.10 GB, peak_vram=10.30 GB, errors=0
+[12:22:50] gpu1 progress: 768 textures, 50.3 in_mpix (0.39 MPix/s), out=0.30 GB, peak_vram=10.30 GB, errors=0
+[12:23:53] gpu1 progress: 1280 textures, 83.9 in_mpix (0.44 MPix/s), out=0.52 GB, peak_vram=10.30 GB, errors=0
+[12:24:56] gpu1 progress: 1792 textures, 117.4 in_mpix (0.46 MPix/s), out=0.74 GB, peak_vram=10.30 GB, errors=0
+[12:25:59] gpu1 progress: 1923 textures, 138.4 in_mpix (0.44 MPix/s), out=0.81 GB, peak_vram=10.30 GB, errors=0
+[12:27:04] gpu1 progress: 2188 textures, 174.1 in_mpix (0.46 MPix/s), out=1.00 GB, peak_vram=10.30 GB, errors=0
+[12:28:08] gpu1 progress: 2314 textures, 198.8 in_mpix (0.45 MPix/s), out=1.15 GB, peak_vram=10.30 GB, errors=0
+[12:29:13] gpu1 progress: 2458 textures, 236.6 in_mpix (0.46 MPix/s), out=1.38 GB, peak_vram=10.30 GB, errors=0
+[12:30:18] gpu1 progress: 2602 textures, 274.3 in_mpix (0.48 MPix/s), out=1.65 GB, peak_vram=10.30 GB, errors=0
+[12:31:23] gpu1 progress: 2746 textures, 312.1 in_mpix (0.49 MPix/s), out=1.89 GB, peak_vram=10.30 GB, errors=0
+[12:32:27] gpu1 progress: 2890 textures, 349.8 in_mpix (0.50 MPix/s), out=2.13 GB, peak_vram=10.30 GB, errors=0
+[12:33:31] gpu1 progress: 3034 textures, 387.6 in_mpix (0.50 MPix/s), out=2.38 GB, peak_vram=10.30 GB, errors=0
+[12:34:36] gpu1 progress: 3178 textures, 425.3 in_mpix (0.51 MPix/s), out=2.63 GB, peak_vram=10.30 GB, errors=0
+[12:35:41] gpu1 progress: 3322 textures, 463.1 in_mpix (0.52 MPix/s), out=2.89 GB, peak_vram=10.30 GB, errors=0
+[12:36:45] gpu1 progress: 3466 textures, 500.8 in_mpix (0.52 MPix/s), out=3.16 GB, peak_vram=10.30 GB, errors=0
+[12:37:49] gpu1 progress: 3610 textures, 538.6 in_mpix (0.52 MPix/s), out=3.41 GB, peak_vram=10.30 GB, errors=0
+[12:38:54] gpu1 progress: 3754 textures, 576.3 in_mpix (0.53 MPix/s), out=3.66 GB, peak_vram=10.30 GB, errors=0
+[12:39:58] gpu1 progress: 3898 textures, 614.1 in_mpix (0.53 MPix/s), out=3.86 GB, peak_vram=10.30 GB, errors=0
+[12:40:58] gpu1 progress: 3982 textures, 628.2 in_mpix (0.52 MPix/s), out=3.93 GB, peak_vram=10.30 GB, errors=0
+[12:42:02] gpu1 progress: 4242 textures, 662.3 in_mpix (0.52 MPix/s), out=4.15 GB, peak_vram=10.30 GB, errors=0
+[12:43:11] gpu1 progress: 4502 textures, 696.4 in_mpix (0.52 MPix/s), out=4.35 GB, peak_vram=10.30 GB, errors=0
+[12:44:12] gpu1 progress: 4539 textures, 706.9 in_mpix (0.50 MPix/s), out=4.40 GB, peak_vram=10.30 GB, errors=0
+[12:45:14] gpu1 progress: 4579 textures, 717.4 in_mpix (0.49 MPix/s), out=4.47 GB, peak_vram=10.30 GB, errors=0
+[12:46:17] gpu1 progress: 4619 textures, 727.8 in_mpix (0.47 MPix/s), out=4.53 GB, peak_vram=10.30 GB, errors=0
+[12:47:19] gpu1 progress: 4659 textures, 738.3 in_mpix (0.46 MPix/s), out=4.62 GB, peak_vram=10.30 GB, errors=0
+[12:48:21] gpu1 progress: 4699 textures, 748.8 in_mpix (0.45 MPix/s), out=4.69 GB, peak_vram=10.30 GB, errors=0
+[12:49:23] gpu1 progress: 4739 textures, 759.3 in_mpix (0.44 MPix/s), out=4.73 GB, peak_vram=10.30 GB, errors=0
+[12:50:27] gpu1 progress: 4883 textures, 781.3 in_mpix (0.44 MPix/s), out=4.85 GB, peak_vram=10.30 GB, errors=0
+[12:51:27] gpu1 progress: 4995 textures, 796.8 in_mpix (0.43 MPix/s), out=4.94 GB, peak_vram=10.30 GB, errors=0
+[12:52:41] gpu1 progress: 5440 textures, 809.4 in_mpix (0.42 MPix/s), out=5.01 GB, peak_vram=10.30 GB, errors=0
+[12:53:44] gpu1 progress: 6691 textures, 836.7 in_mpix (0.42 MPix/s), out=5.18 GB, peak_vram=10.30 GB, errors=0
+[12:54:48] gpu1 progress: 6937 textures, 846.6 in_mpix (0.41 MPix/s), out=5.23 GB, peak_vram=10.30 GB, errors=0
+[12:55:48] gpu1 progress: 7057 textures, 854.5 in_mpix (0.41 MPix/s), out=5.28 GB, peak_vram=10.30 GB, errors=0
+[12:56:49] gpu1 progress: 7202 textures, 866.7 in_mpix (0.40 MPix/s), out=5.33 GB, peak_vram=10.30 GB, errors=0
+[12:57:54] gpu1 progress: 7275 textures, 873.7 in_mpix (0.39 MPix/s), out=5.37 GB, peak_vram=10.30 GB, errors=0
+[12:59:03] gpu1 progress: 7725 textures, 882.9 in_mpix (0.38 MPix/s), out=5.41 GB, peak_vram=10.30 GB, errors=0
+[13:00:03] gpu1 progress: 8296 textures, 891.0 in_mpix (0.38 MPix/s), out=5.45 GB, peak_vram=10.30 GB, errors=0
+[13:01:03] gpu1 progress: 8746 textures, 904.1 in_mpix (0.37 MPix/s), out=5.54 GB, peak_vram=10.30 GB, errors=0
+[13:01:05] gpu1 progress: 8833 textures, 904.1 in_mpix (0.37 MPix/s), out=5.54 GB, peak_vram=10.30 GB, errors=0
+[13:01:05] gpu1 finished 8833 textures (904.1 MPix) in 40.4 min (0.37 MPix/s), out=5.54 GB, peak_vram=10.30 GB, errors=0

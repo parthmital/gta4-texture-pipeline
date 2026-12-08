@@ -2,12 +2,13 @@
 .venv/
 .cache/
 .agent-local/
+.ruff_cache/
 
-# Extracted, upscaled, and DDS-converted texture bulk assets
-extracted-textures/
-upscaled-textures/
-dds-textures/
-notebooks/*/
+# Raw extracted, AI-upscaled, and DDS game texture binaries
+/extracted-textures/assets/
+/upscaled-textures/assets/
+/notebooks/*/upscaled-textures/assets/
+/dds-textures/assets/
 *.zip
 
 # Python bytecode

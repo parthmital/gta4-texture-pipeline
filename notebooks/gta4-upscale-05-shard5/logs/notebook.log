@@ -1,0 +1,192 @@
+[12:15:26 +0.0m] Installing spandrel==0.4.2 if needed
+[12:15:26 +0.0m] Installing spandrel==0.4.2: started
+[12:15:30 +0.1m] Installing spandrel==0.4.2: finished in 0.1 min
+[12:15:42 +0.3m] Installed spandrel 0.4.2
+[12:15:42 +0.3m] Probing CUDA allocator: started
+[12:15:47 +0.4m] Probing CUDA allocator: finished in 0.1 min
+[12:15:49 +0.4m] Runtime: Python 3.13.16, PyTorch 2.11.0+cu130, CUDA 13.0, alloc_conf=expandable_segments:True
+[12:15:49 +0.4m] Hardware: 2 GPU(s), 4 CPU(s), RAM=30.9/32.9 GB free, /kaggle/working free=20.94 GB
+[12:15:49 +0.4m]   GPU 0: Tesla T4, VRAM=15.64 GB, CC=7.5
+[12:15:49 +0.4m]   GPU 1: Tesla T4, VRAM=15.64 GB, CC=7.5
+[12:15:49 +0.4m] Config ready: shard_05 (5/8), BUDGET=10.80 h, TILE_SIZE=544, SEAM_PAD=16
+[12:15:49 +0.4m] Discovering input dataset and assigning shard: started
+[12:15:50 +0.4m] Loaded 139451 manifest rows from /kaggle/input/datasets/parthmital/grand-theft-auto-iv-extracted-textures/extracted-textures/manifest.csv
+[12:15:50 +0.4m] Discovering input dataset and assigning shard: finished in 0.0 min
+[12:15:51 +0.4m] Verifying shard input files: started
+[12:15:59 +0.6m] Verifying shard input files: 1744/17431 in 0.1 min, ETA 1.2 min
+[12:16:11 +0.7m] Verifying shard input files: 3488/17431 in 0.3 min, ETA 1.3 min
+[12:16:17 +0.9m] Verifying shard input files: 5232/17431 in 0.4 min, ETA 1.0 min
+[12:16:25 +1.0m] Verifying shard input files: 6976/17431 in 0.6 min, ETA 0.8 min
+[12:16:31 +1.1m] Verifying shard input files: 8720/17431 in 0.7 min, ETA 0.7 min
+[12:16:37 +1.2m] Verifying shard input files: 10464/17431 in 0.8 min, ETA 0.5 min
+[12:16:44 +1.3m] Verifying shard input files: 12208/17431 in 0.9 min, ETA 0.4 min
+[12:16:52 +1.4m] Verifying shard input files: 13952/17431 in 1.0 min, ETA 0.3 min
+[12:16:58 +1.5m] Verifying shard input files: 15696/17431 in 1.1 min, ETA 0.1 min
+[12:17:05 +1.7m] Verifying shard input files: finished in 1.2 min
+[12:17:05 +1.7m] Shard 5/8 verified: 17431 textures, 1825.3 in_mpix -> 7301.4 out_mpix (2x), input_size=2.22 GB
+[12:17:06 +1.7m] Shard role breakdown: {'Diffuse/Other BC1': 11819, 'Specular candidate': 2295, 'Normal candidate': 1850, 'Alpha BC2/BC3': 1446, 'Uncompressed UI/BGRA': 21}
+[12:17:06 +1.7m] Shard pixel formats: {'BC1': 15921, 'BC3': 1478, 'BGRA': 21, 'BC2': 9, 'B8G8R8A8': 2}
+[12:17:07 +1.7m] Saved EDA plot to /kaggle/working/plots/shard_05_eda.png
+[12:17:07 +1.7m] Downloading 2xAoMR_mosr.pth: started
+[12:17:07 +1.7m] Downloading 2xAoMR_mosr.pth: finished in 0.0 min
+[12:17:07 +1.7m] Downloaded 2xAoMR_mosr.pth (17.12 MB)
+[12:17:07 +1.7m] Downloading 2xPublic_realplksr_dysample_layernorm_real.safetensors: started
+[12:17:08 +1.7m] Downloading 2xPublic_realplksr_dysample_layernorm_real.safetensors: finished in 0.0 min
+[12:17:08 +1.7m] Downloaded 2xPublic_realplksr_dysample_layernorm_real.safetensors (29.51 MB)
+[12:17:08 +1.7m] Downloading 4x-Normal-RG0-BC1.pth: started
+[12:17:10 +1.7m] Downloading 4x-Normal-RG0-BC1.pth: finished in 0.0 min
+[12:17:10 +1.7m] Downloaded 4x-Normal-RG0-BC1.pth (66.96 MB)
+[12:17:10 +1.7m] Downloading 2xNomosUni_span_multijpg.safetensors: started
+[12:17:10 +1.7m] Downloading 2xNomosUni_span_multijpg.safetensors: finished in 0.0 min
+[12:17:10 +1.7m] Downloaded 2xNomosUni_span_multijpg.safetensors (4.46 MB)
+[12:17:10 +1.7m] Verified game_2x (2xAoMR_mosr.pth): arch=MoSR, scale=2x, supports_half=True, tags=[]
+[12:17:11 +1.7m] Verified ui_2x (2xPublic_realplksr_dysample_layernorm_real.safetensors): arch=PLKSR, scale=2x, supports_half=True, tags=['64dim', '28nb', '17ks', 'Real', 'DySample', 'LayerNorm']
+[12:17:11 +1.7m] Verified normal_4x (4x-Normal-RG0-BC1.pth): arch=ESRGAN, scale=4x, supports_half=True, tags=['64nf', '23nb']
+[12:17:11 +1.7m] Verified alpha_2x (2xNomosUni_span_multijpg.safetensors): arch=SPAN, scale=2x, supports_half=True, tags=['48nf']
+[12:17:19 +1.9m] Benchmark Bicubic 2x: {'roundtrip_psnr_db': 49.351, 'laplacian_sharp_ratio': 0.111, 'block_ratio': 1.158, 'single_t4_mpix_s': 1.253}
+[12:17:19 +1.9m] Benchmark 2xNomosUni SPAN: {'roundtrip_psnr_db': 35.348, 'laplacian_sharp_ratio': 0.314, 'block_ratio': 1.058, 'single_t4_mpix_s': 2.114}
+[12:17:29 +2.1m] Benchmark 2xPublic RealPLKSR-LN (FP32): {'roundtrip_psnr_db': 38.735, 'laplacian_sharp_ratio': 1.01, 'block_ratio': 1.014, 'single_t4_mpix_s': 0.111}
+[12:17:31 +2.1m] Benchmark 2xAoMR MoSR: {'roundtrip_psnr_db': 42.02, 'laplacian_sharp_ratio': 1.282, 'block_ratio': 1.016, 'single_t4_mpix_s': 0.556}
+[12:17:33 +2.1m] Alpha mask ablation: {'span_psnr_db': 37.467, 'mosr_psnr_db': 44.439, 'samples': 4}
+[12:17:34 +2.1m] Benchmark 4x-Normal-RG0-BC1: {'roundtrip_psnr_db': 31.292, 'median_unit_length': 1.0, 'single_t4_mpix_s': 0.09}
+[12:17:35 +2.2m] Cleared benchmark models from GPU 0 VRAM
+[12:17:35 +2.2m] Probing safe batch sizes and timing pilot: started
+[12:19:35 +4.2m] Probing safe batch sizes and timing pilot: still running after 2.0 min
+[12:20:08 +4.7m] Probed safe batch sizes on T4: {'96': 256, '160': 128, '288': 64, '352': 32, '400': 20, '544': 12, 'n96': 64, 'n160': 24, 'n288': 12, 'n544': 4}, TILE_SIZE=544, NORMAL_TILE_SIZE=544
+[12:20:37 +5.2m] Stratified batched pilot (64 textures): 7.06 MPix in 28.93 s (0.24 MPix/s on 1 GPU). Conservative T4 x2 projection (1.3x margin): 87.7 min vs 627.8 min remaining budget.
+[12:20:37 +5.2m] Probing safe batch sizes and timing pilot: finished in 3.0 min
+[12:20:38 +5.2m] Prepared 929 dynamic chunks across 7785 output directories for 17431 textures
+[12:20:38 +5.2m] Launched both T4 worker processes. Entering log-relay and watchdog loop
+[12:20:42 +5.3m] [gpu0] [12:20:41] gpu0 starting on Tesla T4, chunks=929, shard_total=17431, io_threads=3
+[12:20:42 +5.3m] [gpu1] [12:20:41] gpu1 starting on Tesla T4, chunks=929, shard_total=17431, io_threads=3
+[12:20:44 +5.3m] [gpu0] [12:20:42] gpu0 loaded 4 models into VRAM
+[12:20:44 +5.3m] [gpu1] [12:20:42] gpu1 loaded 4 models into VRAM
+[12:21:50 +6.4m] [gpu1] [12:21:49] gpu1 progress: 256 textures, 16.8 in_mpix (0.25 MPix/s), out=0.10 GB, peak_vram=10.30 GB, errors=0
+[12:22:06 +6.7m] [gpu0] [12:22:06] gpu0 progress: 2 textures, 8.4 in_mpix (0.10 MPix/s), out=0.01 GB, peak_vram=10.74 GB, errors=0
+[12:22:28 +7.0m] Status | 258/17431 (1.4% MPix, ETA 131.2 min) | gpu0: 2 (0.1 MPix/s, vram=10.74 GB, err=0) | gpu1: 256 (0.25 MPix/s, vram=10.3 GB, err=0)
+[12:22:52 +7.4m] [gpu1] [12:22:50] gpu1 progress: 768 textures, 50.3 in_mpix (0.39 MPix/s), out=0.30 GB, peak_vram=10.30 GB, errors=0
+[12:23:12 +7.8m] [gpu0] [12:23:11] gpu0 progress: 514 textures, 41.9 in_mpix (0.28 MPix/s), out=0.21 GB, peak_vram=10.74 GB, errors=0
+[12:23:54 +8.5m] [gpu1] [12:23:53] gpu1 progress: 1280 textures, 83.9 in_mpix (0.44 MPix/s), out=0.52 GB, peak_vram=10.30 GB, errors=0
+[12:24:16 +8.8m] [gpu0] [12:24:15] gpu0 progress: 1026 textures, 75.5 in_mpix (0.35 MPix/s), out=0.41 GB, peak_vram=10.74 GB, errors=0
+[12:24:18 +8.9m] Status | 2306/17431 (8.7% MPix, ETA 38.3 min) | gpu0: 1026 (0.355 MPix/s, vram=10.74 GB, err=0) | gpu1: 1280 (0.44 MPix/s, vram=10.3 GB, err=0)
+[12:24:58 +9.5m] [gpu1] [12:24:56] gpu1 progress: 1792 textures, 117.4 in_mpix (0.46 MPix/s), out=0.74 GB, peak_vram=10.30 GB, errors=0
+[12:25:18 +9.9m] [gpu0] [12:25:17] gpu0 progress: 1475 textures, 109.1 in_mpix (0.40 MPix/s), out=0.60 GB, peak_vram=10.74 GB, errors=0
+[12:26:00 +10.6m] [gpu1] [12:25:59] gpu1 progress: 1923 textures, 138.4 in_mpix (0.44 MPix/s), out=0.81 GB, peak_vram=10.30 GB, errors=0
+[12:26:08 +10.7m] Status | 3398/17431 (13.6% MPix, ETA 35.1 min) | gpu0: 1475 (0.397 MPix/s, vram=10.74 GB, err=0) | gpu1: 1923 (0.438 MPix/s, vram=10.3 GB, err=0)
+[12:26:24 +11.0m] [gpu0] [12:26:23] gpu0 progress: 1736 textures, 146.8 in_mpix (0.43 MPix/s), out=0.75 GB, peak_vram=10.74 GB, errors=0
+[12:27:04 +11.6m] [gpu1] [12:27:04] gpu1 progress: 2188 textures, 174.1 in_mpix (0.46 MPix/s), out=1.00 GB, peak_vram=10.30 GB, errors=0
+[12:27:26 +12.0m] [gpu0] [12:27:24] gpu0 progress: 1868 textures, 181.4 in_mpix (0.45 MPix/s), out=0.96 GB, peak_vram=10.74 GB, errors=0
+[12:27:58 +12.5m] Status | 4056/17431 (19.5% MPix, ETA 30.3 min) | gpu0: 1868 (0.451 MPix/s, vram=10.74 GB, err=0) | gpu1: 2188 (0.456 MPix/s, vram=10.3 GB, err=0)
+[12:28:10 +12.7m] [gpu1] [12:28:08] gpu1 progress: 2314 textures, 198.8 in_mpix (0.45 MPix/s), out=1.15 GB, peak_vram=10.30 GB, errors=0
+[12:28:30 +13.1m] [gpu0] [12:28:29] gpu0 progress: 2012 textures, 219.2 in_mpix (0.47 MPix/s), out=1.17 GB, peak_vram=10.74 GB, errors=0
+[12:29:14 +13.8m] [gpu1] [12:29:13] gpu1 progress: 2458 textures, 236.6 in_mpix (0.46 MPix/s), out=1.38 GB, peak_vram=10.30 GB, errors=0
+[12:29:34 +14.1m] [gpu0] [12:29:33] gpu0 progress: 2156 textures, 256.9 in_mpix (0.48 MPix/s), out=1.42 GB, peak_vram=10.74 GB, errors=0
+[12:29:48 +14.4m] Status | 4614/17431 (27.0% MPix, ETA 24.8 min) | gpu0: 2156 (0.484 MPix/s, vram=10.74 GB, err=0) | gpu1: 2458 (0.463 MPix/s, vram=10.3 GB, err=0)
+[12:30:20 +14.9m] [gpu1] [12:30:18] gpu1 progress: 2602 textures, 274.3 in_mpix (0.48 MPix/s), out=1.65 GB, peak_vram=10.30 GB, errors=0
+[12:30:38 +15.2m] [gpu0] [12:30:37] gpu0 progress: 2300 textures, 294.6 in_mpix (0.50 MPix/s), out=1.68 GB, peak_vram=10.74 GB, errors=0
+[12:31:24 +16.0m] [gpu1] [12:31:23] gpu1 progress: 2746 textures, 312.1 in_mpix (0.49 MPix/s), out=1.89 GB, peak_vram=10.30 GB, errors=0
+[12:31:38 +16.2m] Status | 5046/17431 (33.2% MPix, ETA 22.1 min) | gpu0: 2300 (0.495 MPix/s, vram=10.74 GB, err=0) | gpu1: 2746 (0.487 MPix/s, vram=10.3 GB, err=0)
+[12:31:42 +16.3m] [gpu0] [12:31:40] gpu0 progress: 2444 textures, 332.4 in_mpix (0.50 MPix/s), out=1.93 GB, peak_vram=10.74 GB, errors=0
+[12:32:28 +17.0m] [gpu1] [12:32:27] gpu1 progress: 2890 textures, 349.8 in_mpix (0.50 MPix/s), out=2.13 GB, peak_vram=10.30 GB, errors=0
+[12:32:44 +17.3m] [gpu0] [12:32:44] gpu0 progress: 2588 textures, 370.1 in_mpix (0.51 MPix/s), out=2.18 GB, peak_vram=10.74 GB, errors=0
+[12:33:28 +18.0m] Status | 5478/17431 (39.4% MPix, ETA 19.7 min) | gpu0: 2588 (0.513 MPix/s, vram=10.74 GB, err=0) | gpu1: 2890 (0.496 MPix/s, vram=10.3 GB, err=0)
+[12:33:32 +18.1m] [gpu1] [12:33:31] gpu1 progress: 3034 textures, 387.6 in_mpix (0.50 MPix/s), out=2.38 GB, peak_vram=10.30 GB, errors=0
+[12:33:48 +18.4m] [gpu0] [12:33:47] gpu0 progress: 2732 textures, 407.9 in_mpix (0.52 MPix/s), out=2.43 GB, peak_vram=10.74 GB, errors=0
+[12:34:38 +19.2m] [gpu1] [12:34:36] gpu1 progress: 3178 textures, 425.3 in_mpix (0.51 MPix/s), out=2.63 GB, peak_vram=10.30 GB, errors=0
+[12:34:52 +19.4m] [gpu0] [12:34:51] gpu0 progress: 2876 textures, 445.6 in_mpix (0.53 MPix/s), out=2.68 GB, peak_vram=10.74 GB, errors=0
+[12:35:18 +19.9m] Status | 6054/17431 (47.7% MPix, ETA 16.1 min) | gpu0: 2876 (0.525 MPix/s, vram=10.74 GB, err=0) | gpu1: 3178 (0.51 MPix/s, vram=10.3 GB, err=0)
+[12:35:42 +20.3m] [gpu1] [12:35:41] gpu1 progress: 3322 textures, 463.1 in_mpix (0.52 MPix/s), out=2.89 GB, peak_vram=10.30 GB, errors=0
+[12:35:54 +20.5m] [gpu0] [12:35:54] gpu0 progress: 3020 textures, 483.4 in_mpix (0.53 MPix/s), out=2.94 GB, peak_vram=10.74 GB, errors=0
+[12:36:46 +21.3m] [gpu1] [12:36:45] gpu1 progress: 3466 textures, 500.8 in_mpix (0.52 MPix/s), out=3.16 GB, peak_vram=10.30 GB, errors=0
+[12:36:58 +21.5m] [gpu0] [12:36:57] gpu0 progress: 3164 textures, 521.1 in_mpix (0.53 MPix/s), out=3.19 GB, peak_vram=10.74 GB, errors=0
+[12:37:08 +21.7m] Status | 6630/17431 (56.0% MPix, ETA 13.0 min) | gpu0: 3164 (0.535 MPix/s, vram=10.74 GB, err=0) | gpu1: 3466 (0.52 MPix/s, vram=10.3 GB, err=0)
+[12:37:50 +22.4m] [gpu1] [12:37:49] gpu1 progress: 3610 textures, 538.6 in_mpix (0.52 MPix/s), out=3.41 GB, peak_vram=10.30 GB, errors=0
+[12:38:02 +22.6m] [gpu0] [12:38:00] gpu0 progress: 3308 textures, 558.9 in_mpix (0.54 MPix/s), out=3.43 GB, peak_vram=10.74 GB, errors=0
+[12:38:54 +23.5m] [gpu1] [12:38:54] gpu1 progress: 3754 textures, 576.3 in_mpix (0.53 MPix/s), out=3.66 GB, peak_vram=10.30 GB, errors=0
+[12:38:58 +23.5m] Status | 7062/17431 (62.2% MPix, ETA 11.2 min) | gpu0: 3308 (0.538 MPix/s, vram=10.74 GB, err=0) | gpu1: 3754 (0.528 MPix/s, vram=10.3 GB, err=0)
+[12:39:04 +23.6m] [gpu0] [12:39:03] gpu0 progress: 3452 textures, 596.6 in_mpix (0.54 MPix/s), out=3.67 GB, peak_vram=10.74 GB, errors=0
+[12:39:58 +24.5m] [gpu1] [12:39:58] gpu1 progress: 3898 textures, 614.1 in_mpix (0.53 MPix/s), out=3.86 GB, peak_vram=10.30 GB, errors=0
+[12:40:24 +25.0m] [gpu0] [12:40:23] gpu0 progress: 3596 textures, 634.4 in_mpix (0.54 MPix/s), out=3.85 GB, peak_vram=10.74 GB, errors=0
+[12:40:48 +25.4m] Status | 7494/17431 (68.4% MPix, ETA 9.3 min) | gpu0: 3596 (0.537 MPix/s, vram=10.74 GB, err=0) | gpu1: 3898 (0.531 MPix/s, vram=10.3 GB, err=0)
+[12:40:58 +25.5m] [gpu1] [12:40:58] gpu1 progress: 3982 textures, 628.2 in_mpix (0.52 MPix/s), out=3.93 GB, peak_vram=10.30 GB, errors=0
+[12:41:42 +26.3m] [gpu0] [12:41:42] gpu0 progress: 3716 textures, 652.1 in_mpix (0.52 MPix/s), out=3.94 GB, peak_vram=10.74 GB, errors=0
+[12:42:02 +26.6m] [gpu1] [12:42:02] gpu1 progress: 4242 textures, 662.3 in_mpix (0.52 MPix/s), out=4.15 GB, peak_vram=10.30 GB, errors=0
+[12:42:38 +27.2m] Status | 7958/17431 (72.0% MPix, ETA 8.6 min) | gpu0: 3716 (0.518 MPix/s, vram=10.74 GB, err=0) | gpu1: 4242 (0.518 MPix/s, vram=10.3 GB, err=0)
+[12:42:44 +27.3m] [gpu0] [12:42:43] gpu0 progress: 3976 textures, 686.2 in_mpix (0.52 MPix/s), out=4.14 GB, peak_vram=10.74 GB, errors=0
+[12:43:12 +27.8m] [gpu1] [12:43:11] gpu1 progress: 4502 textures, 696.4 in_mpix (0.52 MPix/s), out=4.35 GB, peak_vram=10.30 GB, errors=0
+[12:43:50 +28.4m] [gpu0] [12:43:49] gpu0 progress: 4097 textures, 705.6 in_mpix (0.51 MPix/s), out=4.25 GB, peak_vram=10.74 GB, errors=0
+[12:44:12 +28.8m] [gpu1] [12:44:12] gpu1 progress: 4539 textures, 706.9 in_mpix (0.50 MPix/s), out=4.40 GB, peak_vram=10.30 GB, errors=0
+[12:44:28 +29.0m] Status | 8636/17431 (77.4% MPix, ETA 7.0 min) | gpu0: 4097 (0.509 MPix/s, vram=10.74 GB, err=0) | gpu1: 4539 (0.501 MPix/s, vram=10.3 GB, err=0)
+[12:44:50 +29.4m] [gpu0] [12:44:49] gpu0 progress: 4137 textures, 716.0 in_mpix (0.49 MPix/s), out=4.31 GB, peak_vram=10.74 GB, errors=0
+[12:45:14 +29.8m] [gpu1] [12:45:14] gpu1 progress: 4579 textures, 717.4 in_mpix (0.49 MPix/s), out=4.47 GB, peak_vram=10.30 GB, errors=0
+[12:45:51 +30.4m] [gpu0] [12:45:49] gpu0 progress: 4177 textures, 726.5 in_mpix (0.48 MPix/s), out=4.38 GB, peak_vram=10.74 GB, errors=0
+[12:46:17 +30.8m] [gpu1] [12:46:17] gpu1 progress: 4619 textures, 727.8 in_mpix (0.47 MPix/s), out=4.53 GB, peak_vram=10.30 GB, errors=0
+[12:46:19 +30.9m] Status | 8796/17431 (79.7% MPix, ETA 6.5 min) | gpu0: 4177 (0.482 MPix/s, vram=10.74 GB, err=0) | gpu1: 4619 (0.474 MPix/s, vram=10.3 GB, err=0)
+[12:46:51 +31.4m] [gpu0] [12:46:49] gpu0 progress: 4217 textures, 737.0 in_mpix (0.47 MPix/s), out=4.47 GB, peak_vram=10.74 GB, errors=0
+[12:47:21 +31.9m] [gpu1] [12:47:19] gpu1 progress: 4659 textures, 738.3 in_mpix (0.46 MPix/s), out=4.62 GB, peak_vram=10.30 GB, errors=0
+[12:47:51 +32.4m] [gpu0] [12:47:50] gpu0 progress: 4257 textures, 747.5 in_mpix (0.46 MPix/s), out=4.55 GB, peak_vram=10.74 GB, errors=0
+[12:48:09 +32.7m] Status | 8916/17431 (81.4% MPix, ETA 6.3 min) | gpu0: 4257 (0.459 MPix/s, vram=10.74 GB, err=0) | gpu1: 4659 (0.463 MPix/s, vram=10.3 GB, err=0)
+[12:48:23 +32.9m] [gpu1] [12:48:21] gpu1 progress: 4699 textures, 748.8 in_mpix (0.45 MPix/s), out=4.69 GB, peak_vram=10.30 GB, errors=0
+[12:48:51 +33.4m] [gpu0] [12:48:50] gpu0 progress: 4297 textures, 758.0 in_mpix (0.45 MPix/s), out=4.62 GB, peak_vram=10.74 GB, errors=0
+[12:49:25 +34.0m] [gpu1] [12:49:23] gpu1 progress: 4739 textures, 759.3 in_mpix (0.44 MPix/s), out=4.73 GB, peak_vram=10.30 GB, errors=0
+[12:49:51 +34.4m] [gpu0] [12:49:50] gpu0 progress: 4337 textures, 768.5 in_mpix (0.44 MPix/s), out=4.66 GB, peak_vram=10.74 GB, errors=0
+[12:49:59 +34.5m] Status | 9076/17431 (83.7% MPix, ETA 5.7 min) | gpu0: 4337 (0.44 MPix/s, vram=10.74 GB, err=0) | gpu1: 4739 (0.441 MPix/s, vram=10.3 GB, err=0)
+[12:50:29 +35.0m] [gpu1] [12:50:27] gpu1 progress: 4883 textures, 781.3 in_mpix (0.44 MPix/s), out=4.85 GB, peak_vram=10.30 GB, errors=0
+[12:51:07 +35.7m] [gpu0] [12:51:06] gpu0 progress: 4581 textures, 801.0 in_mpix (0.44 MPix/s), out=4.86 GB, peak_vram=10.74 GB, errors=0
+[12:51:29 +36.0m] [gpu1] [12:51:27] gpu1 progress: 4995 textures, 796.8 in_mpix (0.43 MPix/s), out=4.94 GB, peak_vram=10.30 GB, errors=0
+[12:51:49 +36.4m] Status | 9576/17431 (87.5% MPix, ETA 4.4 min) | gpu0: 4581 (0.439 MPix/s, vram=10.74 GB, err=0) | gpu1: 4995 (0.432 MPix/s, vram=10.3 GB, err=0)
+[12:52:07 +36.7m] [gpu0] [12:52:06] gpu0 progress: 4710 textures, 807.3 in_mpix (0.43 MPix/s), out=4.90 GB, peak_vram=10.74 GB, errors=0
+[12:52:41 +37.2m] [gpu1] [12:52:41] gpu1 progress: 5440 textures, 809.4 in_mpix (0.42 MPix/s), out=5.01 GB, peak_vram=10.30 GB, errors=0
+[12:53:11 +37.7m] [gpu0] [12:53:09] gpu0 progress: 5541 textures, 828.2 in_mpix (0.43 MPix/s), out=5.03 GB, peak_vram=10.74 GB, errors=0
+[12:53:39 +38.2m] Status | 10981/17431 (89.7% MPix, ETA 3.8 min) | gpu0: 5541 (0.426 MPix/s, vram=10.74 GB, err=0) | gpu1: 5440 (0.422 MPix/s, vram=10.3 GB, err=0)
+[12:53:45 +38.3m] [gpu1] [12:53:44] gpu1 progress: 6691 textures, 836.7 in_mpix (0.42 MPix/s), out=5.18 GB, peak_vram=10.30 GB, errors=0
+[12:54:11 +38.7m] [gpu0] [12:54:09] gpu0 progress: 6481 textures, 852.1 in_mpix (0.42 MPix/s), out=5.17 GB, peak_vram=10.74 GB, errors=0
+[12:54:49 +39.4m] [gpu1] [12:54:48] gpu1 progress: 6937 textures, 846.6 in_mpix (0.41 MPix/s), out=5.23 GB, peak_vram=10.30 GB, errors=0
+[12:55:13 +39.8m] [gpu0] [12:55:13] gpu0 progress: 6625 textures, 861.5 in_mpix (0.42 MPix/s), out=5.23 GB, peak_vram=10.74 GB, errors=0
+[12:55:29 +40.0m] Status | 13562/17431 (93.6% MPix, ETA 2.4 min) | gpu0: 6625 (0.416 MPix/s, vram=10.74 GB, err=0) | gpu1: 6937 (0.414 MPix/s, vram=10.3 GB, err=0)
+[12:55:49 +40.4m] [gpu1] [12:55:48] gpu1 progress: 7057 textures, 854.5 in_mpix (0.41 MPix/s), out=5.28 GB, peak_vram=10.30 GB, errors=0
+[12:56:17 +40.8m] [gpu0] [12:56:16] gpu0 progress: 6781 textures, 871.8 in_mpix (0.41 MPix/s), out=5.29 GB, peak_vram=10.74 GB, errors=0
+[12:56:51 +41.4m] [gpu1] [12:56:49] gpu1 progress: 7202 textures, 866.7 in_mpix (0.40 MPix/s), out=5.33 GB, peak_vram=10.30 GB, errors=0
+[12:57:19 +41.9m] [gpu0] [12:57:17] gpu0 progress: 6876 textures, 885.1 in_mpix (0.40 MPix/s), out=5.35 GB, peak_vram=10.74 GB, errors=0
+[12:57:19 +41.9m] Status | 14078/17431 (96.0% MPix, ETA 1.5 min) | gpu0: 6876 (0.403 MPix/s, vram=10.74 GB, err=0) | gpu1: 7202 (0.4 MPix/s, vram=10.3 GB, err=0)
+[12:57:55 +42.5m] [gpu1] [12:57:54] gpu1 progress: 7275 textures, 873.7 in_mpix (0.39 MPix/s), out=5.37 GB, peak_vram=10.30 GB, errors=0
+[12:58:19 +42.9m] [gpu0] [12:58:17] gpu0 progress: 7167 textures, 898.1 in_mpix (0.40 MPix/s), out=5.41 GB, peak_vram=10.74 GB, errors=0
+[12:59:05 +43.6m] [gpu1] [12:59:03] gpu1 progress: 7725 textures, 882.9 in_mpix (0.38 MPix/s), out=5.41 GB, peak_vram=10.30 GB, errors=0
+[12:59:09 +43.7m] Status | 14892/17431 (97.6% MPix, ETA 1.0 min) | gpu0: 7167 (0.398 MPix/s, vram=10.74 GB, err=0) | gpu1: 7725 (0.384 MPix/s, vram=10.3 GB, err=0)
+[12:59:19 +43.9m] [gpu0] [12:59:18] gpu0 progress: 7419 textures, 904.5 in_mpix (0.39 MPix/s), out=5.44 GB, peak_vram=10.74 GB, errors=0
+[13:00:05 +44.6m] [gpu1] [13:00:03] gpu1 progress: 8296 textures, 891.0 in_mpix (0.38 MPix/s), out=5.45 GB, peak_vram=10.30 GB, errors=0
+[13:00:19 +44.9m] [gpu0] [13:00:18] gpu0 progress: 8071 textures, 912.8 in_mpix (0.38 MPix/s), out=5.49 GB, peak_vram=10.74 GB, errors=0
+[13:00:59 +45.5m] Status | 16367/17431 (98.8% MPix, ETA 0.5 min) | gpu0: 8071 (0.384 MPix/s, vram=10.74 GB, err=0) | gpu1: 8296 (0.377 MPix/s, vram=10.3 GB, err=0)
+[13:01:05 +45.6m] [gpu0] [13:01:05] gpu0 progress: 8598 textures, 921.2 in_mpix (0.38 MPix/s), out=5.55 GB, peak_vram=10.74 GB, errors=0
+[13:01:05 +45.6m] [gpu0] [13:01:05] gpu0 finished 8598 textures (921.2 MPix) in 40.4 min (0.38 MPix/s), out=5.55 GB, peak_vram=10.74 GB, errors=0
+[13:01:05 +45.6m] [gpu1] [13:01:03] gpu1 progress: 8746 textures, 904.1 in_mpix (0.37 MPix/s), out=5.54 GB, peak_vram=10.30 GB, errors=0
+[13:01:05 +45.6m] [gpu1] [13:01:05] gpu1 progress: 8833 textures, 904.1 in_mpix (0.37 MPix/s), out=5.54 GB, peak_vram=10.30 GB, errors=0
+[13:01:05 +45.6m] [gpu1] [13:01:05] gpu1 finished 8833 textures (904.1 MPix) in 40.4 min (0.37 MPix/s), out=5.54 GB, peak_vram=10.30 GB, errors=0
+[13:01:11 +45.7m] Both T4 workers completed in 40.5 min
+[13:01:11 +45.8m] Shard summary: {'shard_index': 4, 'num_shards': 8, 'shard_tag': 'shard_05', 'total_textures': 17431, 'ok_textures': 17431, 'error_textures': 0, 'input_mpix': 1825.34, 'output_mpix': 7301.35, 'input_gb': 2.217, 'output_gb': 11.083, 'elapsed_minutes': 40.55, 'combined_throughput_mpix_s': 0.75, 'gpu0_textures': 8598, 'gpu1_textures': 8833, 'gpu0_mpix': 921.2, 'gpu1_mpix': 904.13}
+[13:01:11 +45.8m] Auditing output PNG headers: started
+[13:01:12 +45.8m] Auditing output PNG headers: 1744/17431 in 0.0 min, ETA 0.1 min
+[13:01:13 +45.8m] Auditing output PNG headers: 3488/17431 in 0.0 min, ETA 0.1 min
+[13:01:13 +45.8m] Auditing output PNG headers: 5232/17431 in 0.0 min, ETA 0.1 min
+[13:01:13 +45.8m] Auditing output PNG headers: 6976/17431 in 0.0 min, ETA 0.0 min
+[13:01:14 +45.8m] Auditing output PNG headers: 8720/17431 in 0.0 min, ETA 0.0 min
+[13:01:14 +45.8m] Auditing output PNG headers: 10464/17431 in 0.0 min, ETA 0.0 min
+[13:01:14 +45.8m] Auditing output PNG headers: 12208/17431 in 0.0 min, ETA 0.0 min
+[13:01:15 +45.8m] Auditing output PNG headers: 13952/17431 in 0.1 min, ETA 0.0 min
+[13:01:15 +45.8m] Auditing output PNG headers: 15696/17431 in 0.1 min, ETA 0.0 min
+[13:01:15 +45.8m] Auditing output PNG headers: finished in 0.1 min
+[13:01:15 +45.8m] Header audit: 17431/17431 passed, 0 failed
+[13:01:18 +45.9m] Verification metrics: {'headers_checked': 17431, 'headers_passed': 17431, 'headers_failed': 0, 'normal_rgb_checked': 50, 'normal_median_unit_length': 1.0004, 'normal_dxt5_nm_checked': 12, 'normal_dxt5_nm_ok': 12, 'normal_rg0_alpha_checked': 0, 'normal_rg0_alpha_ok': 0, 'ui_debug_checked': 20, 'ui_debug_min_psnr_db': 34.67, 'alpha_sample_checked': 50, 'alpha_4channel_preserved': 50}
+[13:01:24 +46.0m] Preparing outputs.zip: 17451 files (11.09 GB), free=9.78 GB (streaming move mode for 17431 asset PNGs)
+[13:01:24 +46.0m] Archiving and cleaning upscaled PNGs: started
+[13:01:26 +46.0m] Archiving and cleaning upscaled PNGs: 1744/17431 in 0.0 min, ETA 0.3 min
+[13:01:29 +46.0m] Archiving and cleaning upscaled PNGs: 3488/17431 in 0.1 min, ETA 0.3 min
+[13:01:31 +46.1m] Archiving and cleaning upscaled PNGs: 5232/17431 in 0.1 min, ETA 0.3 min
+[13:01:36 +46.2m] Archiving and cleaning upscaled PNGs: 6976/17431 in 0.2 min, ETA 0.3 min
+[13:01:41 +46.2m] Archiving and cleaning upscaled PNGs: 8720/17431 in 0.3 min, ETA 0.3 min
+[13:01:45 +46.3m] Archiving and cleaning upscaled PNGs: 10464/17431 in 0.3 min, ETA 0.2 min
+[13:01:51 +46.4m] Archiving and cleaning upscaled PNGs: 12208/17431 in 0.4 min, ETA 0.2 min
+[13:01:57 +46.5m] Archiving and cleaning upscaled PNGs: 13952/17431 in 0.5 min, ETA 0.1 min
+[13:02:03 +46.6m] Archiving and cleaning upscaled PNGs: 15696/17431 in 0.6 min, ETA 0.1 min
+[13:02:10 +46.7m] Archiving and cleaning upscaled PNGs: finished in 0.8 min
+[13:02:10 +46.7m] Finalizing logs inside outputs.zip
