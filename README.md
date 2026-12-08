@@ -15,6 +15,7 @@ A repo-local texture extraction, 2x AI upscaling, D3D9 DDS conversion, and cross
 - [Notebooks](#notebooks)
 - [Testing](#testing)
 - [Metrics](#metrics)
+- [Troubleshooting](#troubleshooting)
 - [Known Limitations](#known-limitations)
 - [Documentation](#documentation)
 
@@ -379,11 +380,19 @@ Verified from `extracted-textures/summary.json`, `.agent-local/output/all_shard_
 | Format breakdown                    | `127,181` `BC1`, `12,036` `BC3`, `149` `BGRA`, `65` `BC2`, `18` `B8G8R8A8`, `2` `L8` | `extracted-textures/summary.json`            |
 | Post-fix 8-shard Kaggle upscaling   | `139,451/139,451` ok (`58,410.8` MPix at 2x, `88.502 GB` PNGs, `328.61 min`, `0` errors) | `.agent-local/output/all_shard_metrics.json` |
 | D3D9 DDS conversion (`texconv.exe`) | `139,451/139,451` DDS files (`40.855 GB`, `0` errors in `3,110.43s`)              | `dds-textures/summary.json`                     |
-| Live GTA IV `update/` installation  | `430` targets, `15,270` containers, `139,286` active textures (`0` errors, `1,257.16s`) | `.agent-local/logs/install_textures.log`   |
+| Live GTA IV `update/` installation  | `430` targets, `15,270` containers, `139,286` active textures (`0` errors, `1,098.47s`) | `.agent-local/logs/install_textures.log`   |
 | Command-line flags added            | `-nomemrestrict`, `-norestrictions`                                               | `Grand Theft Auto IV/commandline.txt`           |
-| OpenRAGE `verify` (archives)        | `535` archives, `10,715` files, `82,331` resources, `77.7G` decoded, `0` errors   | `openrage.exe verify` on patched game dir       |
-| OpenRAGE `verify --textures`        | `32,908` dictionaries (`20,044` in models), `273,428` textures decoded, `0` errors | `openrage.exe verify --textures` on patched dir |
-| OpenRAGE `verify --models`          | `20,527` `update/pc` models `0` errors (`473` pre-existing `pointer 0x0` FusionFix entries) | `openrage.exe verify --models`         |
+| OpenRAGE `verify update` (archives)        | `227` archives, `1,234` files, `34,864` resources, `48.8G` decoded, `0` errors (`77.5s`) | `openrage.exe verify update` |
+| OpenRAGE `verify --textures update`      | `16,422` dictionaries (`10,010` in models), `136,674` textures decoded, `0` errors (`199.0s`) | `openrage.exe verify --textures update` |
+| OpenRAGE `verify --models update/pc`     | `20,527` model files, `34,461` drawables, `131,258` meshes, `0` errors (`47.9s`) | `openrage.exe verify --models update/pc` |
+
+## Troubleshooting
+
+| Problem | Likely Cause | Diagnostic Command | Resolution |
+| --- | --- | --- | --- |
+| `GTA IV FATAL ERROR: RC20` on launch | Installed overrides built before the `IMG3` `0x2000` resource flag and `RSC5` chunk-shift fix, or stale `update/` archives | `.venv/Scripts/python -m unittest discover -s tests -v` | Uninstall with `install_textures.py --game "<gta4-dir>" --uninstall`, then reinstall with current `scripts/install_textures.py` |
+| Installer exits citing missing `dds-textures/assets/` | Upscaled PNG shards or `convert_to_dds.py` outputs have not been placed under `dds-textures/assets/` | `.venv/Scripts/python scripts/convert_to_dds.py --help` | Run all eight Kaggle shards, merge `upscaled-textures/assets/`, and run `convert_to_dds.py` before installing |
+| `openrage` skips loose `.wtd`, `.wdr` textures, or fails `--game` lookup | `openrage` requires `GTAIV.exe` in `--game` and does not inspect loose `.wtd` or `.wdr` via archive-only commands | `.venv/Scripts/python scripts/extract_all_textures.py --help` | Use `scripts/extract_all_textures.py --game "<gta4-dir>"`, which handles loose `.wtd` via `extract` and embedded `.wdr` via `textures` |
 
 ## Known Limitations
 

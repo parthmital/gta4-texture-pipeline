@@ -1,7 +1,7 @@
 # Agent Guide
 
 Purpose: rules and commands every agent task in this repository needs. Read when: always.
-Last verified: 2026-12-08.
+Last verified: 2026-12-09.
 
 ## Commands
 
@@ -39,7 +39,7 @@ Last verified: 2026-12-08.
 - **GTA IV pixel format limits**: Only DXT1 (`BC1`), DXT3 (`BC2`), DXT5 (`BC3`), 32-bit `BGRA`, and 8-bit `L8` (`-dx9` `R8_UNORM`) DDS textures work in GTA IV. Never convert upscaled replacements to BC7 or DX10 headers.
 - **OpenRAGE cache path and game detection**: `openrage keys` writes `gta4.keys` to Windows `FOLDERID_RoamingAppData` (`openrage/gta4.keys`) because Rust ignores `%APPDATA%` overrides on Windows, and `openrage` requires `GTAIV.exe` in `--game` to treat a directory as GTA IV rather than GTA V.
 - **Swizzled BC3 normals and RealPLKSR FP16 overflow**: `BC3` normal maps include `DXT5_NM` (`R=0, B=0, G=ny, A=nx`) and `RG0+Alpha` decals that fail naive blue-dominance checks, and `RealPLKSR-DySample-LN` (`ui_2x`) overflows/corrupts 32x32 checkerboards in FP16/`channels_last` so it must run in FP32 contiguous `NCHW` on UI paths only.
-- **IMG3 `pad` flags, `buttons_360.wtd`, and `update/` overlaps**: Vanilla `IMG3` entries can set flag bits in the `u16` `pad` field (offset `14`), so read full `used_blocks * 2048` bytes for `RSC5` entries rather than subtracting `pad`. FusionFix `update/pc/textures/buttons_360.wtd` embeds `memory:$...:` prefixes inside RSC5 names (strip only for lookup), and `65` FusionFix `update/` containers overlap base paths so `install_textures.py` must patch `update/` entries with base DDS fallbacks rather than overwriting them.
+- **IMG3 `pad` flags, `RSC5` chunks, `buttons_360.wtd`, and `update/` overlaps**: `IMG3` entries store `(padding_bytes & 0x7FF) | 0x2000` in the `u16` `pad`/flags field (offset `14`) for `RSC5` entries (`GTAIV.exe` checks bit `0x2000` to register resources instead of plain files, else raising `RC20`), so read full `used_blocks * 2048` bytes for `RSC5` entries, set `| 0x2000` only in the TOC record while writing `padding_bytes` zeroes to the stream, and keep `rsc5_flags_for` at `ss <= 9` / `gs <= 10` (`<= 60` chunks per segment, matching the 128-chunk `datResourceMap` limit). FusionFix `update/pc/textures/buttons_360.wtd` embeds `memory:$...:` prefixes inside RSC5 names (strip only for lookup), and `65` FusionFix `update/` containers overlap base paths so `install_textures.py` must patch `update/` entries with base DDS fallbacks rather than overwriting them.
 
 ## Docs
 
