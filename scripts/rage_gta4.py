@@ -273,23 +273,26 @@ def rsc5_sizes(flags: int) -> tuple[int, int]:
 def rsc5_flags_for(
     system_len: int, graphics_len: int, top_flags: int
 ) -> tuple[int, int, int]:
-    """Compute RSC5 page flags and padded segment lengths (matches OpenRAGE)."""
+    """Compute RSC5 page flags and padded segment lengths within GTA IV limits."""
 
-    def _part(length: int) -> tuple[int, int, int]:
+    def _part(length: int, max_pref_shift: int) -> tuple[int, int, int]:
         if length == 0:
             return 0, 0, 0
         shift = 0
-        while shift < 15 and (256 << (shift + 1)) * 16 <= length:
+        while shift < max_pref_shift and (256 << (shift + 1)) * 16 <= length:
             shift += 1
         while True:
             page = 256 << shift
             count = (length + page - 1) // page
-            if count <= 0x7FF or shift == 15:
+            # GTAIV.exe datResourceMap holds at most 128 chunks across sys + gfx;
+            # keep <= 60 chunks per segment and <= 4 MiB gfx / 2 MiB sys chunks.
+            chunks = (count // 16) + (count % 16).bit_count()
+            if (count <= 0x7FF and chunks <= 60) or shift == 15:
                 return count, shift, count * page
             shift += 1
 
-    sc, ss, sys_padded = _part(system_len)
-    gc, gs, gfx_padded = _part(graphics_len)
+    sc, ss, sys_padded = _part(system_len, 9)
+    gc, gs, gfx_padded = _part(graphics_len, 10)
     new_flags = sc | (ss << 11) | (gc << 15) | (gs << 26) | (top_flags & 0xC000_0000)
     return new_flags, sys_padded, gfx_padded
 
@@ -578,17 +581,20 @@ class Img3Archive:
                         raise ValueError(
                             f"{entry.name} ({len(raw)} bytes) exceeds IMG3 128 MiB entry limit."
                         )
-                    pad = blocks * ARCHIVE_BLOCK - len(raw)
+                    pad_bytes = blocks * ARCHIVE_BLOCK - len(raw)
                     if len(raw) >= 12 and raw[:4] == RSC5_MAGIC:
                         kind, rsc_flags = struct.unpack_from("<II", raw, 4)
                         size_flags = rsc_flags | 0xC000_0000
                         res_type = kind
+                        # GTAIV.exe checks bit 13 (0x2000) to treat IMG3 entries as RSC5 resources.
+                        pad = (pad_bytes & 0x7FF) | 0x2000
                     else:
                         size_flags = len(raw)
                         res_type = 0
+                        pad = pad_bytes & 0x7FF
                     dst_fh.write(raw)
-                    if pad:
-                        dst_fh.write(b"\x00" * pad)
+                    if pad_bytes:
+                        dst_fh.write(b"\x00" * pad_bytes)
                 else:
                     blocks = entry.used_blocks
                     pad = entry.pad

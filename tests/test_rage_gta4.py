@@ -238,8 +238,79 @@ class RageGta4Tests(unittest.TestCase):
             arc.write_compacted(out_img)
 
             arc2 = rg.Img3Archive(out_img, key=None)
+            self.assertEqual(arc2.entries[0].pad & 0x2000, 0x2000)
+            self.assertEqual(
+                arc2.entries[0].used_blocks * rg.ARCHIVE_BLOCK
+                - (arc2.entries[0].pad & 0x7FF),
+                len(new_wtd),
+            )
             _, _, sys2, _ = rg.read_rsc5(arc2.read_entry(arc2.entries[0]))
             self.assertEqual(struct.unpack_from("<HH", sys2, 0x80 + 0x1C), (8, 8))
+
+    def test_img3_plain_entry_omits_rsc_flag_and_rsc5_caps_page_shift(self) -> None:
+        wtd = _build_synthetic_wtd("road", 4, 4)
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = Path(tmp) / "mixed.img"
+            raw_dat = b"hello world"
+            entries = [("road.wtd", wtd), ("note.dat", raw_dat)]
+            names = b"".join(n.encode("ascii") + b"\x00" for n, _ in entries)
+            toc_len = len(entries) * 16 + len(names)
+            data_start = 2048
+            recs = bytearray()
+            blobs = bytearray()
+            cur_blk = 1
+            for name, raw in entries:
+                blks = (len(raw) + 2047) // 2048
+                pad_bytes = blks * 2048 - len(raw)
+                if name.endswith(".wtd"):
+                    kind, flags = struct.unpack_from("<II", raw, 4)
+                    recs.extend(
+                        struct.pack(
+                            "<IIIHH",
+                            flags | 0xC000_0000,
+                            kind,
+                            cur_blk,
+                            blks,
+                            pad_bytes | 0x2000,
+                        )
+                    )
+                else:
+                    recs.extend(
+                        struct.pack("<IIIHH", len(raw), 0, cur_blk, blks, pad_bytes)
+                    )
+                blobs.extend(raw.ljust(blks * 2048, b"\x00"))
+                cur_blk += blks
+            head = struct.pack(
+                "<IIIIHH", rg.IMG3_MAGIC, 3, len(entries), toc_len, 16, 0x00E9
+            )
+            img_path.write_bytes(
+                (head + bytes(recs) + names).ljust(data_start, b"\x00") + bytes(blobs)
+            )
+
+            arc = rg.Img3Archive(img_path, key=None)
+            arc.entries[0].replacement_data = _build_synthetic_wtd("road", 8, 8)
+            arc.entries[1].replacement_data = b"updated text"
+            out_img = Path(tmp) / "out.img"
+            arc.write_compacted(out_img)
+
+            arc2 = rg.Img3Archive(out_img, key=None)
+            self.assertEqual(arc2.entries[0].pad & 0x2000, 0x2000)
+            self.assertEqual(arc2.entries[1].pad & 0x2000, 0)
+            self.assertEqual(arc2.read_entry(arc2.entries[1]), b"updated text")
+
+        flags, sys_pad, gfx_pad = rg.rsc5_flags_for(
+            13_631_488, 218_103_808, 0xC000_0000
+        )
+        ss = (flags >> 11) & 0xF
+        gs = (flags >> 26) & 0xF
+        sc = flags & 0x7FF
+        gc = (flags >> 15) & 0x7FF
+        self.assertLessEqual(ss, 9)
+        self.assertLessEqual(gs, 10)
+        self.assertLessEqual((sc // 16) + (sc % 16).bit_count(), 60)
+        self.assertLessEqual((gc // 16) + (gc % 16).bit_count(), 60)
+        self.assertGreaterEqual(sys_pad, 13_631_488)
+        self.assertGreaterEqual(gfx_pad, 218_103_808)
 
     def test_rpf2_encrypted_roundtrip(self) -> None:
         key = b"\x07" * 32
