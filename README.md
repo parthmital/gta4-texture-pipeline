@@ -121,37 +121,80 @@ python -m venv .venv
 
 ## Notebooks
 
-All eight notebooks (`notebooks/gta4-upscale-01-shard1.ipynb` through `notebooks/gta4-upscale-08-shard8.ipynb`) currently have `23` cells and **0 saved outputs** (`upscaled-textures/assets/` is empty locally because the completed shard outputs were not downloaded after the Cell 22 zip failure on Kaggle).
+All eight notebooks (`notebooks/gta4-upscale-01-shard1.ipynb` through `notebooks/gta4-upscale-08-shard8.ipynb`) contain `23` cells and cleared outputs ready to run on Kaggle GPU T4 x2. Downloaded pre-optimization Kaggle run artifacts from Shard 1 and Shard 2 (`2026-12-07`, `outputs.zip` unpacked) reside locally under `notebooks/gta4-upscale-01-shard1/` and `notebooks/gta4-upscale-02-shard2/` (ignored by Git).
 
-Each notebook runs the same 11-section pipeline on its deterministic LPT shard of `manifest.csv`:
+Each updated notebook runs the same 11-section pipeline on its deterministic LPT shard of `manifest.csv`:
 
 | Cells | Section                                   | Purpose and key parameters                                                                                                                                                                | Saved outputs produced when run on Kaggle                                               |
 | ----- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| 0     | Overview                                  | States shard goal, 8-shard LPT split rationale (`~10.6 to 11.2 GB` `outputs.zip`), model routing, and required Kaggle settings (`GPU T4 x2`, `Internet On`).                              | Markdown only                                                                           |
+| 0     | Overview                                  | States shard goal, 8-shard LPT split rationale (`~10.9 GB` `outputs.zip`), model routing, and required Kaggle settings (`GPU T4 x2`, `Internet On`).                                      | Markdown only                                                                           |
 | 1-2   | 1. Setup and Hardware Check               | Probes `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` support, defines `log`/`heartbeat`/`progress`/`guard`, installs `spandrel==0.4.2`, asserts `2` GPUs and `>= 12.0 GB` free disk. | `logs/notebook.log`, `logs/stacks.log`                                                  |
-| 3-4   | 2. Configuration and Budget               | Sets `SHARD_INDEX` (`0..7`), `BUDGET_SEC=38880` (`10.8 h`), `TILE_SIZE=544`, `NORMAL_TILE_SIZE=288`, `TILE_OVERLAP=24`, `SEAM_PAD=16`, `PNG_COMPRESSION=4`.                               | None                                                                                    |
+| 3-4   | 2. Configuration and Budget               | Sets `SHARD_INDEX` (`0..7`), `BUDGET_SEC=38880` (`10.8 h`), `TILE_SIZE=544`, `NORMAL_TILE_SIZE=544` (probed), `TILE_OVERLAP=24`, `SEAM_PAD=16`, `PNG_COMPRESSION=4`.                      | None                                                                                    |
 | 5-6   | 3. Data Discovery and LPT Sharding        | Locates `/kaggle/input/` dataset via shallow BFS (skipping `assets/`), assigns textures across 8 shards by pixel area, verifies PNGs in parallel.                                         | `metrics/shard_XX_input_manifest.csv`                                                   |
 | 7-8   | 4. Exploratory Data Analysis              | Computes shard resolution, category, pixel-format, and 8-shard load balance charts.                                                                                                       | `plots/shard_XX_eda.png`                                                                |
 | 9-10  | 5. Model Download and Verification        | Downloads the 4 checkpoints from [RESEARCH.md](RESEARCH.md#2x-ai-texture-upscaling-stack-for-kaggle-gpu-t4-x2-2026-12-07) with retries and checks `supports_half`.                        | `weights/*.pth`, `weights/*.safetensors`                                                |
-| 11-12 | 6. Quality Benchmark and Ablation         | Evaluates `Bicubic 2x`, `alpha_2x`, `ui_2x`, `game_2x`, and `normal_4x` (round-trip `0.5x` PSNR, sharpness ratio, 8px block ratio, normal unit length).                                   | `metrics/shard_XX_benchmark.json`, `plots/shard_XX_benchmark.png`                       |
-| 13-14 | 7. VRAM Batch Probe and Timing Plan       | Probes max batch sizes for `game_2x` (`96` to `544`) and `normal_4x` (`n96` to `n288`) at `<= 85%` T4 VRAM, plus a stratified 64-texture batched timing pilot.                            | Console/log timing projection                                                           |
-| 15-16 | 8. Dual-GPU Worker Module                 | Writes `/kaggle/working/src/upscale_worker.py` (`%%writefile`) for overlapped decode/GPU/save inference, batched tiling, bleed dilation, wrap/reflect padding.                            | `src/upscale_worker.py`                                                                 |
-| 17-18 | 9. Parallel T4 x2 Execution and Watchdog  | Splits shard by weighted GPU cost (`4.5x` normals, `1.35x` alpha) across `gpu0` and `gpu1`, relays logs, checks both logs on exit/stall, merges worker CSVs.                              | `upscaled-textures/manifest_shard_XX.csv`, `metrics/shard_XX_summary.json`, worker logs |
-| 19-20 | 10. Output Verification and Visualisation | Audits all upscaled PNG headers (`2x` dimensions), checks up to 50 normals and 50 alpha masks, plots telemetry and checkerboard-composited before/after crops.                            | `metrics/shard_XX_verification.json`, `plots/shard_XX_telemetry.png`, `_showcase.png`   |
-| 21-22 | 11. Final Output Archive and Download     | Removes `weights/` and `src/`, streams `upscaled-textures/assets/` into `outputs.zip` (unlinking raw PNGs after flushing), verifies entry count, keeps `<30` files.                       | `metrics/shard_XX_failures.json`, `outputs.zip`                                         |
+| 11-12 | 6. Quality Benchmark and Ablation         | Evaluates `Bicubic 2x`, `alpha_2x`, `ui_2x` (FP32 contiguous), `game_2x` (native FP16), `normal_4x`, and BC3 alpha ablation with warmup before timing.                                    | `metrics/shard_XX_benchmark.json`, `plots/shard_XX_benchmark.png`                       |
+| 13-14 | 7. VRAM Batch Probe and Timing Plan       | Probes max batch sizes across area buckets (`96` to `544`, `n96` to `n544`) at `<= 85%` T4 VRAM with all 4 models loaded, plus a stratified 64-texture pilot.                             | Console/log timing projection                                                           |
+| 15-16 | 8. Dual-GPU Worker Module                 | Writes `/kaggle/working/src/upscale_worker.py` (`%%writefile`) for `flock` work-stealing, native `.half()` + FP32 UI, 3-mode normals, `alpha >= 64` bleed, per-axis wrap, cosine tiling.  | `src/upscale_worker.py`                                                                 |
+| 17-18 | 9. Parallel T4 x2 Execution and Watchdog  | Builds area-bucketed descending-cost chunks, pre-creates folders, runs `gpu0` and `gpu1` via `flock` cursor, relays logs with MPix ETA, merges CSVs.                                      | `upscaled-textures/manifest_shard_XX.csv`, `metrics/shard_XX_summary.json`, worker logs |
+| 19-20 | 10. Output Verification and Visualisation | Audits all PNG headers (`2x` dims), verifies `rgb_tangent`/`dxt5_nm_0g0a`/`rg0_alpha` normals, checks all `ui_2x`/`debug_nearest` PSNRs, plots telemetry and fixed-checkerboard showcase. | `metrics/shard_XX_verification.json`, `plots/shard_XX_telemetry.png`, `_showcase.png`   |
+| 21-22 | 11. Final Output Archive and Download     | Removes `weights/`, `src/`, and chunk cursor files, streams `upscaled-textures/assets/` into `outputs.zip` (unlinking PNGs after flushing), writes `logs/` last, verifies entry count.    | `metrics/shard_XX_failures.json`, `outputs.zip`                                         |
 
-Deterministic LPT shard assignments verified against `extracted-textures/manifest.csv`, plus observed metrics from the initial Shard 1 and Shard 2 Kaggle runs before the pipeline fixes (where Cell 22 failed due to disk doubling):
+### Downloaded Kaggle Output Walkthrough (Shard 1 and Shard 2, Pre-Optimization Run)
 
-| Notebook                                 | Textures | Input MPix | Output MPix (2x) | Observed pre-fix Kaggle metrics (`2026-12-07`)                                                                                                            |
-| ---------------------------------------- | -------- | ---------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `notebooks/gta4-upscale-01-shard1.ipynb` | 17,432   | 1,825.34   | 7,301.35         | `17,432/17,432` upscaled (`0` errors, `1.0004` median normal len), `10.635 GB` PNGs, `0.366 MPix/s` (`83.22 min` GPU stage, failed at Cell 22 disk check) |
-| `notebooks/gta4-upscale-02-shard2.ipynb` | 17,430   | 1,825.34   | 7,301.35         | `17,430/17,430` upscaled (`0` errors, `1.0004` median normal len), `10.635 GB` PNGs, `0.325 MPix/s` (`93.62 min` GPU stage, failed at Cell 22 disk check) |
-| `notebooks/gta4-upscale-03-shard3.ipynb` | 17,430   | 1,825.34   | 7,301.35         | Not yet run on Kaggle.                                                                                                                                    |
-| `notebooks/gta4-upscale-04-shard4.ipynb` | 17,432   | 1,825.34   | 7,301.35         | Not yet run on Kaggle.                                                                                                                                    |
-| `notebooks/gta4-upscale-05-shard5.ipynb` | 17,431   | 1,825.34   | 7,301.35         | Not yet run on Kaggle.                                                                                                                                    |
-| `notebooks/gta4-upscale-06-shard6.ipynb` | 17,431   | 1,825.34   | 7,301.35         | Not yet run on Kaggle.                                                                                                                                    |
-| `notebooks/gta4-upscale-07-shard7.ipynb` | 17,433   | 1,825.34   | 7,301.35         | Not yet run on Kaggle.                                                                                                                                    |
-| `notebooks/gta4-upscale-08-shard8.ipynb` | 17,432   | 1,825.34   | 7,301.35         | Not yet run on Kaggle.                                                                                                                                    |
+Shard 1 (`notebooks/gta4-upscale-01-shard1/__notebook__.ipynb`) and Shard 2 (`notebooks/gta4-upscale-02-shard2/__notebook__.ipynb`) ran to completion on Kaggle (`Python 3.13.16`, `PyTorch 2.11.0+cu130`, `CUDA 13.0`, `2 x Tesla T4 15.64 GB`, `4` CPUs, `32.9 GB` RAM, `20.94 GB` free disk) before the `2026-12-08` fixes:
+
+1. **Shard 1 (`gta4-upscale-01-shard1`)**:
+   - **Cells 1-8 (Setup, Sharding, EDA)**: Verified `17,432` input PNGs (`1,825.34` in-MPix, `7,301.35` out-MPix, `2.214 GB`, `15,856` `BC1`, `1,547` `BC3`, `17` `BGRA`, `9` `BC2`, `3` `B8G8R8A8`).
+   - **Cells 9-14 (Models, Benchmark, VRAM Probe)**: Confirmed `supports_half=True` for all 4 checkpoints. Benchmark round-trip PSNR: `Bicubic 2x` `44.381 dB` (`0.092` sharpness), `2xNomosUni SPAN` `34.031 dB` (`0.255`), `2xPublic RealPLKSR-LN` `36.041 dB` (`1.018`), `2xAoMR MoSR` `38.956 dB` (`1.068`), `4x-Normal-RG0-BC1` `33.658 dB` (`1.0` median normal unit length). Probed batch sizes capped at `{'96': 64, '160': 48, '288': 24, '352': 12, '544': 6, 'n96': 16, 'n160': 8, 'n288': 4}`.
+   - **Cells 15-22 (Workers, Verification, Archive)**: Upscaled `17,432/17,432` textures (`0` errors) in `44.75 min` (`0.68 MPix/s` combined, `6.13 GB` peak VRAM). Output CSV (`upscaled-textures/manifest_shard_01.csv`, `17,432` rows, columns `output_relpath`, `in_width`, `in_height`, `out_width`, `out_height`, `pixel_format`, `model_used`, `is_normal`, `has_alpha`, `pad_mode`, `out_bytes`, `status`) totals `10.897 GB`. Header audit: `17,432/17,432` passed, `50/50` alpha 4-channel preserved, `1.0004` median normal unit length. `outputs.zip` (`17,454` files, `10.91 GB`) finished in `0.8 min` leaving `10.02 GB` free and `23` files.
+
+![Shard 1 EDA](notebooks/gta4-upscale-01-shard1/plots/shard_01_eda.png)
+_Shard 1 input resolution, category, pixel-format, and global 8-shard load balance charts (`17,432` textures)._
+
+![Shard 1 Benchmark](notebooks/gta4-upscale-01-shard1/plots/shard_01_benchmark.png)
+_Shard 1 quality benchmark crops comparing Bicubic 2x, 2xNomosUni SPAN, 2xPublic RealPLKSR-LN, and 2xAoMR MoSR._
+
+![Shard 1 Telemetry](notebooks/gta4-upscale-01-shard1/plots/shard_01_telemetry.png)
+_Shard 1 execution telemetry showing model counts, wrap vs reflect counts, and 2x PNG output sizes._
+
+![Shard 1 Showcase](notebooks/gta4-upscale-01-shard1/plots/shard_01_showcase.png)
+_Shard 1 before-and-after 2x crops (note the pre-fix 1x checkerboard scale mismatch in the alpha row)._
+
+2. **Shard 2 (`gta4-upscale-02-shard2`)**:
+   - **Cells 1-8 (Setup, Sharding, EDA)**: Verified `17,430` input PNGs (`1,825.34` in-MPix, `7,301.35` out-MPix, `2.215 GB`, `15,936` `BC1`, `1,466` `BC3`, `18` `BGRA`, `7` `BC2`, `2` `L8`, `1` `B8G8R8A8`).
+   - **Cells 9-14 (Models, Benchmark, VRAM Probe)**: Benchmark round-trip PSNR: `Bicubic 2x` `43.278 dB` (`0.089` sharpness), `2xNomosUni SPAN` `33.642 dB` (`0.237`), `2xPublic RealPLKSR-LN` `34.937 dB` (`0.658`), `2xAoMR MoSR` `37.467 dB` (`0.734`), `4x-Normal-RG0-BC1` `34.993 dB` (`1.0` median normal unit length).
+   - **Cells 15-22 (Workers, Verification, Archive)**: Upscaled `17,430/17,430` textures (`0` errors) in `48.78 min` (`0.624 MPix/s` combined, `6.13 GB` peak VRAM, `gpu0` finished in `43.2 min` while `gpu1` took `48.7 min`). Output CSV (`upscaled-textures/manifest_shard_02.csv`, `17,430` rows) totals `10.895 GB`. Header audit: `17,430/17,430` passed, `50/50` alpha preserved, `1.0004` median normal unit length. `outputs.zip` (`17,452` files, `10.90 GB`) finished in `0.8 min` leaving `10.02 GB` free and `23` files.
+
+![Shard 2 EDA](notebooks/gta4-upscale-02-shard2/plots/shard_02_eda.png)
+_Shard 2 input resolution, category, pixel-format, and global 8-shard load balance charts (`17,430` textures)._
+
+![Shard 2 Benchmark](notebooks/gta4-upscale-02-shard2/plots/shard_02_benchmark.png)
+_Shard 2 quality benchmark crops comparing Bicubic 2x, 2xNomosUni SPAN, 2xPublic RealPLKSR-LN, and 2xAoMR MoSR._
+
+![Shard 2 Telemetry](notebooks/gta4-upscale-02-shard2/plots/shard_02_telemetry.png)
+_Shard 2 execution telemetry showing model counts, wrap vs reflect counts, and 2x PNG output sizes._
+
+![Shard 2 Showcase](notebooks/gta4-upscale-02-shard2/plots/shard_02_showcase.png)
+_Shard 2 before-and-after 2x crops from the pre-fix Kaggle run._
+
+### Issues Found in Shard 1 and Shard 2 Outputs and Fixes Applied (`2026-12-08`)
+
+- **32x32 `B8G8R8A8` corruption (`4.98 dB` PSNR)**: `2xPublic_realplksr_dysample_layernorm_real` corrupted synthetic green-magenta checkerboards under FP16 `autocast` + `channels_last` and received non-UI 3D assets (`cutsprops.img`, `componentpeds.img`, `plantsmgr.wtd`). Fixed by restricting `ui_2x` to UI/HUD/frontend containers in FP32 contiguous `NCHW` and upscaling synthetic debug checkerboards with `INTER_NEAREST`.
+- **Rejected swizzled `BC3` normal maps (`26` per shard, `212` across all shards)**: `DXT5_NM_0G0A` (`R=0, B=0, G=ny, A=nx`), `RG0+Alpha` decal normals, and steep `BC1` normals (`B_med` between `145` and `179`) previously routed to `game_2x` + `alpha_2x`. Fixed by implementing layout-aware detection (`rgb_tangent`, `dxt5_nm_0g0a`, `rg0_alpha`) and routing all three through `4x-Normal-RG0-BC1` + FP32 tangent renormalization.
+- **Alpha fringe halos, `L8` RGB expansion, and 1-axis tile seams**: Updated `bleed_rgb_into_transparent` to seed from `alpha >= 64` (preserving `alpha > 0` pixels), preserved `L8` grayscale single-channel PNG output, added independent per-axis wrap/reflect padding synchronized across RGB and Alpha, and switched `run_tiled` feathering to raised-cosine windows.
+- **Underutilized T4 VRAM (`6.13 GB / 15.64 GB`, `39%`) and `5.5 min` GPU imbalance**: Raised probe ceilings across pixel-area buckets (including `544x544` untiled normals when VRAM permits), replaced static GPU splits with `fcntl.flock` dynamic work-stealing, switched to native `.half()` weights + pinned async H2D + batched D2H transfers, merged `BC1`/`BC2`/`BC3`/`L8` buckets, capped OpenCV/PyTorch worker threads at `1` to stop 4-vCPU oversubscription, and moved `logs/` last into `outputs.zip`.
+
+| Notebook                                 | Textures | Input MPix | Output MPix (2x) | Observed pre-fix Kaggle metrics (`2026-12-07`)                                                                                                                      |
+| ---------------------------------------- | -------- | ---------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `notebooks/gta4-upscale-01-shard1.ipynb` | 17,432   | 1,825.34   | 7,301.35         | `17,432/17,432` upscaled (`0` errors, `1.0004` median normal len), `10.897 GB` PNGs (`10.91 GB` zip), `0.68 MPix/s` (`44.75 min` GPU stage), re-run pending fixes.  |
+| `notebooks/gta4-upscale-02-shard2.ipynb` | 17,430   | 1,825.34   | 7,301.35         | `17,430/17,430` upscaled (`0` errors, `1.0004` median normal len), `10.895 GB` PNGs (`10.90 GB` zip), `0.624 MPix/s` (`48.78 min` GPU stage), re-run pending fixes. |
+| `notebooks/gta4-upscale-03-shard3.ipynb` | 17,430   | 1,825.34   | 7,301.35         | Not yet run on Kaggle.                                                                                                                                              |
+| `notebooks/gta4-upscale-04-shard4.ipynb` | 17,432   | 1,825.34   | 7,301.35         | Not yet run on Kaggle.                                                                                                                                              |
+| `notebooks/gta4-upscale-05-shard5.ipynb` | 17,431   | 1,825.34   | 7,301.35         | Not yet run on Kaggle.                                                                                                                                              |
+| `notebooks/gta4-upscale-06-shard6.ipynb` | 17,431   | 1,825.34   | 7,301.35         | Not yet run on Kaggle.                                                                                                                                              |
+| `notebooks/gta4-upscale-07-shard7.ipynb` | 17,433   | 1,825.34   | 7,301.35         | Not yet run on Kaggle.                                                                                                                                              |
+| `notebooks/gta4-upscale-08-shard8.ipynb` | 17,432   | 1,825.34   | 7,301.35         | Not yet run on Kaggle.                                                                                                                                              |
 
 ## Testing
 
@@ -169,24 +212,26 @@ Notebooks are never executed locally. They are verified on Kaggle GPU T4 x2.
 
 Verified from `extracted-textures/summary.json`, `extracted-textures/manifest.csv`, `extracted-textures/errors.csv`, and disk inspection on `2026-12-07`:
 
-| Metric                             | Value                                                                    | Source                                    |
-| ---------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------- |
-| Archives scanned                   | 309                                                                      | `extracted-textures/summary.json`         |
-| Loose `.wtd` files scanned         | 214                                                                      | `extracted-textures/summary.json`         |
-| Archived `.wtd` containers scanned | 6,452                                                                    | `extracted-textures/summary.json`         |
-| Archived `.wdr` containers scanned | 22,903                                                                   | `extracted-textures/summary.json`         |
-| Containers containing textures     | 15,335                                                                   | `extracted-textures/summary.json`         |
-| Total textures extracted           | 139,451                                                                  | `extracted-textures/summary.json`         |
-| Archived `.wtd` textures           | 70,909                                                                   | `extracted-textures/summary.json`         |
-| Archived `.wdr` textures           | 65,845                                                                   | `extracted-textures/summary.json`         |
-| Loose `.wtd` textures              | 2,697                                                                    | `extracted-textures/summary.json`         |
-| Total input megapixels             | 14,602.7 MPix (`58,410.8` MPix at 2x)                                    | `extracted-textures/manifest.csv`         |
-| Format breakdown                   | 127,181 `BC1`, 12,036 `BC3`, 149 `BGRA`, 65 `BC2`, 18 `B8G8R8A8`, 2 `L8` | `extracted-textures/summary.json`         |
-| Missing or empty PNGs              | 0                                                                        | Disk scan of `extracted-textures/assets/` |
-| Total PNG size on disk             | 17.75 GB (`16.53 GiB`, `17,746,375,893` bytes)                           | Disk scan of `extracted-textures/assets/` |
-| Total dataset folder size on disk  | 17.77 GB (`16.55 GiB`, `17,771,476,715` bytes)                           | Disk scan of `extracted-textures/`        |
-| Extraction duration and errors     | `6.15` seconds, `0` errors, `0` warnings                                 | `extracted-textures/summary.json`         |
-| Upscaled runtime and PSNR metrics  | Not measured in the current repository.                                  | `upscaled-textures/` (empty)              |
+| Metric                             | Value                                                                    | Source                                      |
+| ---------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------- |
+| Archives scanned                   | 309                                                                      | `extracted-textures/summary.json`           |
+| Loose `.wtd` files scanned         | 214                                                                      | `extracted-textures/summary.json`           |
+| Archived `.wtd` containers scanned | 6,452                                                                    | `extracted-textures/summary.json`           |
+| Archived `.wdr` containers scanned | 22,903                                                                   | `extracted-textures/summary.json`           |
+| Containers containing textures     | 15,335                                                                   | `extracted-textures/summary.json`           |
+| Total textures extracted           | 139,451                                                                  | `extracted-textures/summary.json`           |
+| Archived `.wtd` textures           | 70,909                                                                   | `extracted-textures/summary.json`           |
+| Archived `.wdr` textures           | 65,845                                                                   | `extracted-textures/summary.json`           |
+| Loose `.wtd` textures              | 2,697                                                                    | `extracted-textures/summary.json`           |
+| Total input megapixels             | 14,602.7 MPix (`58,410.8` MPix at 2x)                                    | `extracted-textures/manifest.csv`           |
+| Format breakdown                   | 127,181 `BC1`, 12,036 `BC3`, 149 `BGRA`, 65 `BC2`, 18 `B8G8R8A8`, 2 `L8` | `extracted-textures/summary.json`           |
+| Missing or empty PNGs              | 0                                                                        | Disk scan of `extracted-textures/assets/`   |
+| Total PNG size on disk             | 17.75 GB (`16.53 GiB`, `17,746,375,893` bytes)                           | Disk scan of `extracted-textures/assets/`   |
+| Total dataset folder size on disk  | 17.77 GB (`16.55 GiB`, `17,771,476,715` bytes)                           | Disk scan of `extracted-textures/`          |
+| Extraction duration and errors     | `6.15` seconds, `0` errors, `0` warnings                                 | `extracted-textures/summary.json`           |
+| Shard 1 pre-fix Kaggle metrics     | `17,432/17,432` ok, `0.68 MPix/s`, `44.75 min`, `10.897 GB` PNGs         | `notebooks/gta4-upscale-01-shard1/metrics/` |
+| Shard 2 pre-fix Kaggle metrics     | `17,430/17,430` ok, `0.624 MPix/s`, `48.78 min`, `10.895 GB` PNGs        | `notebooks/gta4-upscale-02-shard2/metrics/` |
+| Post-fix 8-shard Kaggle metrics    | Not measured in the current repository.                                  | Pending Kaggle T4 x2 re-run of `notebooks/` |
 
 ## Known Limitations
 
