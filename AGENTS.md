@@ -28,7 +28,7 @@ Last verified: 2026-12-08.
 
 - Run Python commands with `.venv/Scripts/python` because system Python lacks `nbformat`, `cryptography`, `ruff`, and `black`.
 - Keep all tools, caches, downloads, logs, and temporary staging folders inside `.agent-local/` or `.cache/`, never in user profile folders or the game installation directory.
-- Keep `extracted-textures/`, `upscaled-textures/`, `dds-textures/`, and `*.zip` ignored in `.gitignore`.
+- Keep `extracted-textures/assets/`, `upscaled-textures/assets/`, `notebooks/*/upscaled-textures/assets/`, `dds-textures/assets/`, and `*.zip` ignored in `.gitignore` while keeping manifests, metrics, plots, logs, and `__notebook__.ipynb` runs tracked.
 - Every tracked script must accept `--game` or `GTA4_GAME_DIR` rather than hardcoding machine-specific paths.
 
 ## Gotchas

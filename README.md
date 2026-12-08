@@ -4,6 +4,7 @@ A repo-local texture extraction, 2x AI upscaling, D3D9 DDS conversion, and cross
 
 ## Table of Contents
 
+- [Step-by-Step Player Installation Guide](#step-by-step-player-installation-guide)
 - [Quick Start](#quick-start)
 - [Tech Stack](#tech-stack)
 - [Structure](#structure)
@@ -16,6 +17,52 @@ A repo-local texture extraction, 2x AI upscaling, D3D9 DDS conversion, and cross
 - [Metrics](#metrics)
 - [Known Limitations](#known-limitations)
 - [Documentation](#documentation)
+
+## Step-by-Step Player Installation Guide
+
+Follow these steps if you just want to install the 2x HD textures into Grand Theft Auto IV on Windows without using any coding tools.
+
+### Before You Start
+
+1. Make sure Grand Theft Auto IV is already installed on your PC (`The Complete Edition`, `Episodes from Liberty City`, or `1.0.0.4` through `1.0.8.0`).
+2. Optional (recommended): install [FusionFix](https://github.com/ThirteenAG/GTAIV.EFLC.FusionFix/releases) first. With FusionFix installed, textures load safely from the `update/` folder without modifying your original game archives. Without FusionFix, the installer automatically backs up your files before making changes.
+3. Install [Python 3.10 or newer](https://www.python.org/downloads/) on Windows. On the first screen of the Python setup window, tick the checkbox at the bottom that says **Add python.exe to PATH**.
+4. Check that you have at least `45 GB` of free space on the drive where your game lives.
+
+### Step 1: Download This Folder
+
+1. On the GitHub page, click the green **Code** button near the top right and choose **Download ZIP**.
+2. Right-click the downloaded ZIP file, choose **Extract All...**, and extract it to a simple folder path such as `D:\gta4-texture-pipeline`.
+
+### Step 2: Add the Game Texture Files (`dds-textures/assets/`)
+
+GitHub excludes the large game texture binary files (`extracted-textures/assets/`, `upscaled-textures/assets/`, and `dds-textures/assets/`).
+
+- If you downloaded a shared `dds-textures` release or pack archive separately, extract its `assets` folder directly into `dds-textures\assets\` inside this folder so `dds-textures\manifest.csv` and `dds-textures\assets\` sit next to each other.
+- If you do not have a pre-converted `dds-textures` folder yet, build your own copy from your game files by following [Quick Start](#quick-start) below first.
+
+### Step 3: Run the Easy Windows Installer
+
+1. Open the extracted repository folder and double-click [Install GTA IV HD Textures.bat](Install%20GTA%20IV%20HD%20Textures.bat).
+2. Wait briefly on the first launch while the script prepares its local environment and opens the **GTA IV 2x HD Texture Pack Installer** window.
+3. Look at the **GTA IV Game Folder:** box and the **Detected Installation** box below it:
+   - If the installer already found your game, check that the folder path matches the copy you play.
+   - If the box is empty or points to the wrong copy, click **Browse...** and select the folder that contains `GTAIV.exe` or `EFLC.exe` (for example `D:\Games\Grand Theft Auto IV` or `C:\Program Files (x86)\Steam\steamapps\common\Grand Theft Auto IV\GTAIV`).
+4. Keep **Installation Mode:** set to **Automatic (Recommended)**.
+5. Click **Install 2x Textures** and wait for the progress bar to reach 100% (roughly `20 minutes` for all `139,286` active textures).
+6. When the **Installation Complete** box appears, click **OK** and close the installer. The tool automatically writes `-nomemrestrict` and `-norestrictions` into `commandline.txt` inside your game folder so GTA IV can load higher-resolution textures cleanly.
+
+### Step 4: Choose Your Texture Quality In-Game
+
+1. Start Grand Theft Auto IV as normal.
+2. Open **Options -> Graphics** and set **Texture Quality** to **High** to see the full 2x HD textures.
+3. If your graphics card runs low on video memory later, set **Texture Quality** to **Medium** to switch back to original 1x detail immediately, or **Low** for 0.5x detail.
+
+### How to Uninstall Later
+
+1. Double-click [Install GTA IV HD Textures.bat](Install%20GTA%20IV%20HD%20Textures.bat) again.
+2. Confirm your game folder is selected and click **Uninstall / Restore Originals**, then confirm **Yes**.
+3. Wait until the **Uninstalled** pop-up confirms all original files are restored and all override files are removed.
 
 ## Quick Start
 
@@ -119,7 +166,8 @@ gta4-texture-pipeline/
 ```
 
 - `scripts/`, `tests/`, `notebooks/`, `requirements.txt`, and `Install GTA IV HD Textures.bat` hold tracked source code, tests, notebooks, and launcher files.
-- `.venv/`, `.agent-local/`, `.cache/`, `extracted-textures/`, `upscaled-textures/`, `dds-textures/`, `notebooks/*/`, and `*.zip` are ignored in `.gitignore`.
+- `extracted-textures/` (`manifest.csv`, `summary.json`, `errors.csv`), `dds-textures/` (`manifest.csv`, `summary.json`), and `notebooks/gta4-upscale-0X-shardX/` (`plots/`, `metrics/`, `logs/`, `manifest_shard_*.csv`, `__notebook__.ipynb`) remain tracked for reproducibility and GitHub plot rendering.
+- `.venv/`, `.agent-local/`, `.cache/`, `.ruff_cache/`, `/extracted-textures/assets/`, `/upscaled-textures/assets/`, `/notebooks/*/upscaled-textures/assets/`, `/dds-textures/assets/`, and `*.zip` are ignored in `.gitignore`.
 
 ## Prerequisites
 
@@ -131,10 +179,7 @@ gta4-texture-pipeline/
 
 ## Installation
 
-For end users installing already-converted DDS textures from `dds-textures/`:
-
-1. Double-click [Install GTA IV HD Textures.bat](Install%20GTA%20IV%20HD%20Textures.bat). If `.venv/` does not exist yet, it creates `.venv/`, installs `cryptography>=42.0.0` from [requirements.txt](requirements.txt), and launches the graphical installer.
-2. Confirm the auto-detected GTA IV folder (or click **Browse**), keep **Auto** mode (uses FusionFix `update/` when installed, otherwise backs up modified files before patching), and click **Install Textures**.
+For non-technical end users with `dds-textures/assets/` ready, follow [Step-by-Step Player Installation Guide](#step-by-step-player-installation-guide) above ([Install GTA IV HD Textures.bat](Install%20GTA%20IV%20HD%20Textures.bat) creates `.venv/` automatically and installs `cryptography>=42.0.0` from [requirements.txt](requirements.txt)).
 
 For developers and maintainers running all pipeline stages and checks:
 
@@ -162,7 +207,7 @@ python -m venv .venv
 
 ## Notebooks
 
-All eight notebooks (`notebooks/gta4-upscale-01-shard1.ipynb` through `notebooks/gta4-upscale-08-shard8.ipynb`) contain `23` cells and completed post-fix Kaggle GPU T4 x2 runs (`Python 3.13.16`, `PyTorch 2.11.0+cu130`, `CUDA 13.0`, `2 x Tesla T4 15.64 GB`). Unpacked Kaggle outputs reside locally under `notebooks/gta4-upscale-01-shard1/` through `08/` (ignored by Git).
+All eight notebooks (`notebooks/gta4-upscale-01-shard1.ipynb` through `notebooks/gta4-upscale-08-shard8.ipynb`) contain `23` cells and completed post-fix Kaggle GPU T4 x2 runs (`Python 3.13.16`, `PyTorch 2.11.0+cu130`, `CUDA 13.0`, `2 x Tesla T4 15.64 GB`). Unpacked Kaggle outputs reside under `notebooks/gta4-upscale-01-shard1/` through `08/` (metrics, logs, plots, shard CSVs, and executed `__notebook__.ipynb` files are tracked in Git, while raw 2x PNG files under `upscaled-textures/assets/` are ignored).
 
 Each notebook runs the same 11-section pipeline on its deterministic LPT shard of `manifest.csv`:
 
